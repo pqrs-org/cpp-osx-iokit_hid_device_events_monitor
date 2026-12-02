@@ -8,9 +8,11 @@
 
 #include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/hid/IOHIDQueue.h>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <nod/nod.hpp>
@@ -34,18 +36,29 @@ private:
   pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 
 public:
+  struct input_values final {
+    not_null_shared_ptr_t<std::vector<cf::cf_ptr<IOHIDValueRef>>> values;
+    // The open mode when these values were received.
+    bool seized;
+  };
+
+  struct input_report final {
+    uint32_t report_id;
+    // The bytes are valid only for the duration of the signal invocation.
+    std::span<const uint8_t> report;
+    chrono::absolute_time_point time_stamp;
+    // The open mode when this report was received.
+    bool seized;
+  };
+
   //
   // Signals (invoked from the dispatcher thread)
   //
 
   nod::signal<void()> started;
   nod::signal<void()> stopped;
-  nod::signal<void(not_null_shared_ptr_t<std::vector<cf::cf_ptr<IOHIDValueRef>>>)> input_values_arrived;
-  // The report span is valid only for the duration of the signal invocation.
-  nod::signal<void(uint32_t report_id,
-                   std::span<const uint8_t> report,
-                   chrono::absolute_time_point time_stamp)>
-      input_report_arrived;
+  nod::signal<void(const input_values&)> input_values_arrived;
+  nod::signal<void(const input_report&)> input_report_arrived;
   nod::signal<void(const std::string&, iokit_return)> error_occurred;
 
   //
@@ -71,6 +84,11 @@ public:
     // It is never invoked concurrently with input_report_filter for the same
     // monitor instance and must not destroy this monitor synchronously.
     std::function<void()> input_report_filter_started;
+
+    // Called on the device run loop before opening or changing the open mode.
+    // Return false to defer the change while keeping any existing open mode.
+    // The callback must not destroy the monitor synchronously.
+    std::function<bool(IOOptionBits)> can_open;
   };
 
   // CFRunLoopRun may get stuck in rare cases if cf::run_loop_thread generation is repeated frequently in macOS 13.
@@ -156,6 +174,7 @@ public:
 
       requested_open_options_ = open_options;
       ++requested_open_options_generation_;
+      close_input_fence_.reset();
     }
 
     run_loop_thread_->enqueue(^{
@@ -170,22 +189,36 @@ public:
   }
 
   void async_stop() {
+    async_stop_when({});
+  }
+
+  // Keep a seized device open until input accepted at the first stop attempt
+  // is delivered and can_close returns true on the device run loop. Retries
+  // keep the same delivery boundary. Later input does not extend it.
+  // The callback must not destroy the monitor synchronously.
+  void async_stop_when(std::function<bool()> can_close) {
     uint64_t requested_open_options_generation = 0;
 
     {
       std::lock_guard<std::mutex> lock(open_options_mutex_);
 
-      if (!requested_open_options_) {
+      if (!requested_open_options_ && !current_open_options_) {
         return;
       }
 
       requested_open_options_ = std::nullopt;
       requested_open_options_generation = ++requested_open_options_generation_;
+      if (!can_close) {
+        close_input_fence_.reset();
+      }
     }
 
     run_loop_thread_->enqueue(^{
-      stop({.reason = stop_reason::async_stop,
-            .requested_open_options_generation = requested_open_options_generation});
+      stop({
+          .reason = stop_reason::async_stop,
+          .requested_open_options_generation = requested_open_options_generation,
+          .can_close = can_close,
+      });
     });
   }
 
@@ -219,7 +252,9 @@ private:
   }
 
   void cleanup_device() {
-    stop({.reason = stop_reason::cleanup});
+    stop({
+        .reason = stop_reason::cleanup,
+    });
 
     if (auto d = hid_device_.get_device()) {
       if (!input_report_buffer_.empty()) {
@@ -239,6 +274,7 @@ private:
   void start() {
     bool needs_stop = false;
     IOOptionBits open_options = kIOHIDOptionsTypeNone;
+    uint64_t request_generation = 0;
 
     auto device = hid_device_.get_device();
     if (!device) {
@@ -262,10 +298,17 @@ private:
       }
 
       open_options = *requested_open_options_;
+      request_generation = requested_open_options_generation_;
     }
 
-    if (needs_stop) {
-      stop({.reason = stop_reason::reopen});
+    // Check an open mode change before closing the current observation.
+    if (needs_stop &&
+        ((parameters_.can_open && !parameters_.can_open(open_options)) ||
+         !stop({
+             .reason = stop_reason::reopen,
+             .requested_open_options_generation = request_generation,
+         }))) {
+      return;
     }
 
     //
@@ -275,6 +318,12 @@ private:
     // Start queue before `IOHIDDeviceOpen` in order to avoid events drop.
     if (parameters_.observe_input_values) {
       start_input_values_queue();
+    }
+
+    if ((!needs_stop && parameters_.can_open && !parameters_.can_open(open_options)) ||
+        !is_current_request(request_generation)) {
+      stop_input_values_queue();
+      return;
     }
 
     {
@@ -328,25 +377,36 @@ private:
   struct stop_arguments final {
     stop_reason reason;
     std::optional<uint64_t> requested_open_options_generation;
+    std::function<bool()> can_close;
   };
 
-  void stop(stop_arguments args) {
+  [[nodiscard]] bool is_current_request(std::optional<uint64_t> generation) const {
+    if (!generation) {
+      return true;
+    }
+
+    std::lock_guard<std::mutex> lock(open_options_mutex_);
+    return *generation == requested_open_options_generation_;
+  }
+
+  bool stop(stop_arguments args) {
     // Since `stop()` can be called from within `start()`,
     // we must not stop `open_timer_` in `stop()` in order to preserve the retry when `IOHIDDeviceOpen` error.
 
     std::optional<IOOptionBits> open_options;
+    std::optional<uint64_t> close_input_fence;
     bool should_emit_stopped = false;
 
     {
       std::lock_guard<std::mutex> lock(open_options_mutex_);
 
+      if (args.requested_open_options_generation &&
+          *args.requested_open_options_generation != requested_open_options_generation_) {
+        return false;
+      }
+
       switch (args.reason) {
         case stop_reason::async_stop:
-          // Ignore this asynchronous stop if it has been superseded by a newer start or stop request.
-          if (requested_open_options_ ||
-              args.requested_open_options_generation != requested_open_options_generation_) {
-            return;
-          }
           should_emit_stopped = true;
           break;
 
@@ -369,6 +429,35 @@ private:
       }
 
       open_options = current_open_options_;
+      close_input_fence = close_input_fence_;
+    }
+
+    if (args.can_close && open_options && (*open_options & kIOHIDOptionsTypeSeizeDevice)) {
+      if (!close_input_fence) {
+        // Read at most one queue's worth of values before setting the boundary.
+        // A constantly refilled queue must not extend the stop attempt.
+        input_values_available_callback(input_values_queue_capacity_);
+
+        std::lock_guard<std::mutex> lock(open_options_mutex_);
+        if (args.requested_open_options_generation != requested_open_options_generation_) {
+          return false;
+        }
+        close_input_fence_ = queued_input_sequence_;
+        close_input_fence = close_input_fence_;
+      }
+
+      if (completed_input_sequence_->load() < *close_input_fence || !args.can_close()) {
+        return false;
+      }
+
+      // Forward values that arrived during the predicate before posting stopped.
+      // These values do not extend the delivery boundary.
+      input_values_available_callback(input_values_queue_capacity_);
+    }
+
+    // The close predicate can run while a new start or stop is requested.
+    if (!is_current_request(args.requested_open_options_generation)) {
+      return false;
     }
 
     //
@@ -388,6 +477,7 @@ private:
       std::lock_guard<std::mutex> lock(open_options_mutex_);
 
       current_open_options_ = std::nullopt;
+      close_input_fence_.reset();
     }
 
     if (should_emit_stopped) {
@@ -395,12 +485,12 @@ private:
         stopped();
       });
     }
+    return true;
   }
 
   void start_input_values_queue() {
     if (!input_values_queue_) {
-      const CFIndex depth = 1024;
-      input_values_queue_ = hid_device_.make_queue(depth);
+      input_values_queue_ = hid_device_.make_queue(input_values_queue_capacity_);
 
       if (input_values_queue_) {
         for (const auto& e : hid_device_.make_elements()) {
@@ -450,7 +540,9 @@ private:
   }
 
   void device_removal_callback() {
-    stop({.reason = stop_reason::device_removal});
+    stop({
+        .reason = stop_reason::device_removal,
+    });
   }
 
   static void static_input_values_available_callback(void* context,
@@ -468,12 +560,19 @@ private:
     self->input_values_available_callback();
   }
 
-  void input_values_available_callback() {
+  void input_values_available_callback(size_t max_values = std::numeric_limits<size_t>::max()) {
     if (input_values_queue_) {
       not_null_shared_ptr_t<std::vector<cf::cf_ptr<IOHIDValueRef>>> values = std::make_shared<std::vector<cf::cf_ptr<IOHIDValueRef>>>();
 
-      while (auto v = cf::adopt_cf_ptr(IOHIDQueueCopyNextValueWithTimeout(*input_values_queue_, 0.0))) {
-        values->emplace_back(std::move(v));
+      while (values->size() < max_values) {
+        auto value = cf::adopt_cf_ptr(IOHIDQueueCopyNextValueWithTimeout(*input_values_queue_, 0.0));
+        if (!value) {
+          break;
+        }
+        values->emplace_back(std::move(value));
+      }
+      if (values->empty()) {
+        return;
       }
 
       // macOS Catalina (10.15) call the `ValueAvailableCallback`
@@ -481,16 +580,21 @@ private:
       // Thus, we should ignore the events when `IOHIDDeviceOpen` is failed.
       // (== open_options_ == std::nullopt)
 
+      bool seized;
       {
         std::lock_guard<std::mutex> lock(open_options_mutex_);
 
         if (!current_open_options_) {
           return;
         }
+        seized = (*current_open_options_ & kIOHIDOptionsTypeSeizeDevice) != 0;
       }
 
-      enqueue_to_dispatcher([this, values] {
-        input_values_arrived(values);
+      enqueue_input_callback([this, values, seized] {
+        input_values_arrived({
+            .values = values,
+            .seized = seized,
+        });
       });
     }
   }
@@ -545,12 +649,14 @@ private:
                              std::span<const uint8_t> report) {
     // macOS may invoke callbacks even if IOHIDDeviceOpen failed. Apply the same
     // guard used by input_values_available_callback.
+    bool seized;
     {
       std::lock_guard<std::mutex> lock(open_options_mutex_);
 
       if (!current_open_options_) {
         return;
       }
+      seized = (*current_open_options_ & kIOHIDOptionsTypeSeizeDevice) != 0;
     }
 
     // Capture the arrival time in run_loop_thread_ before filtering and
@@ -573,11 +679,26 @@ private:
     auto report_copy = std::make_shared<std::vector<uint8_t>>(report.begin(),
                                                               report.end());
 
-    enqueue_to_dispatcher([this, report_id, report_copy, time_stamp] {
-      input_report_arrived(report_id,
-                           std::span<const uint8_t>(*report_copy),
-                           time_stamp);
+    enqueue_input_callback([this, report_id, report_copy, time_stamp, seized] {
+      input_report_arrived({
+          .report_id = report_id,
+          .report = std::span<const uint8_t>(*report_copy),
+          .time_stamp = time_stamp,
+          .seized = seized,
+      });
     });
+  }
+
+  template <typename Callback>
+  void enqueue_input_callback(Callback callback) {
+    const auto sequence = queued_input_sequence_ + 1;
+    if (enqueue_to_dispatcher([completed = completed_input_sequence_, sequence, callback = std::move(callback)] {
+          callback();
+          // The callback can destroy the monitor. Retain the sequence counter independently.
+          *completed = sequence;
+        })) {
+      queued_input_sequence_ = sequence;
+    }
   }
 
   not_null_shared_ptr_t<cf::run_loop_thread> run_loop_thread_;
@@ -587,8 +708,16 @@ private:
   std::optional<IOOptionBits> requested_open_options_;
   uint64_t requested_open_options_generation_{0};
   std::optional<IOOptionBits> current_open_options_;
+  std::optional<uint64_t> close_input_fence_;
+  // Only the device run loop assigns sequence numbers. The dispatcher
+  // acknowledges delivery in the order the callbacks were queued.
+  uint64_t queued_input_sequence_{0};
+  not_null_shared_ptr_t<std::atomic<uint64_t>> completed_input_sequence_ = std::make_shared<std::atomic<uint64_t>>(0);
   mutable std::mutex open_options_mutex_;
   iokit_return last_open_error_{kIOReturnSuccess};
+  // Maximum number of values in the IOKit queue. Guarded stops use the same
+  // limit per drain so a steady stream of input cannot keep a drain running.
+  static constexpr size_t input_values_queue_capacity_ = 1024;
   cf::cf_ptr<IOHIDQueueRef> input_values_queue_;
   std::vector<uint8_t> input_report_buffer_;
 

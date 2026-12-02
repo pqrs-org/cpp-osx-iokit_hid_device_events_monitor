@@ -10,3 +10,4 @@ clean:
 
 run:
 	./build/test
+	./build/request_generation_test

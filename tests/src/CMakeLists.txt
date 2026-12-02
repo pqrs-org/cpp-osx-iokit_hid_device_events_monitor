@@ -19,8 +19,8 @@ add_executable(
   test.cpp
 )
 
-target_link_libraries(
-  test
-  "-framework CoreFoundation"
-  "-framework IOKit"
-)
+add_executable(request_generation_test request_generation_test.cpp)
+
+foreach(target IN ITEMS test request_generation_test)
+  target_link_libraries(${target} "-framework CoreFoundation" "-framework IOKit")
+endforeach()

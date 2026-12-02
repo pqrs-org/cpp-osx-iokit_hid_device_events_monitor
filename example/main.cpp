@@ -89,23 +89,25 @@ int main() {
         std::cout << "stopped " << registry_entry_id << std::endl;
       });
 
-      m->input_values_arrived.connect([](auto&& values) {
-        for (const auto& value_ptr : *values) {
+      m->input_values_arrived.connect([](const auto& input) {
+        for (const auto& value_ptr : *input.values) {
           if (auto e = IOHIDValueGetElement(*value_ptr)) {
             std::cout << "value:"
                       << IOHIDElementGetUsagePage(e) << "," << IOHIDElementGetUsage(e)
                       << " " << IOHIDValueGetIntegerValue(*value_ptr)
                       << " (" << CFGetRetainCount(*value_ptr) << ")"
+                      << " seized:" << input.seized
                       << std::endl;
           }
         }
       });
 
-      m->input_report_arrived.connect([](auto&& report_id, auto&& report, auto&& time_stamp) {
+      m->input_report_arrived.connect([](const auto& input) {
         std::cout << "input_report:"
-                  << report_id
-                  << " (" << report.size() << " bytes)"
-                  << " time_stamp:" << time_stamp
+                  << input.report_id
+                  << " (" << input.report.size() << " bytes)"
+                  << " time_stamp:" << input.time_stamp
+                  << " seized:" << input.seized
                   << std::endl;
       });
 
