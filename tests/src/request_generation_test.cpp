@@ -86,12 +86,12 @@ int main() {
   "start requested during can_close supersedes the close"_test = [&] {
     const auto opens_before = open_count.load();
     const auto closes_before = close_count.load();
-    auto completed = std::make_shared<std::promise<void>>();
-    auto done = completed->get_future();
+    std::promise<monitor::stop_result> completion;
+    auto result = completion.get_future();
     std::promise<void> started;
     auto did_start = started.get_future();
     monitor device_monitor(dispatcher, run_loop, device, {.observe_input_values = false});
-    auto started_connection = device_monitor.started.connect([&] { started.set_value(); });
+    auto started_connection = device_monitor.started.connect([&](const auto&) { started.set_value(); });
 
     device_monitor.async_start(kIOHIDOptionsTypeSeizeDevice, 100ms);
     if (!expect(did_start.wait_for(5s) == std::future_status::ready)) {
@@ -99,12 +99,15 @@ int main() {
     }
     started_connection.disconnect();
 
-    device_monitor.async_stop_when([&] {
-      device_monitor.async_start(kIOHIDOptionsTypeSeizeDevice, 100ms);
-      run_loop->enqueue(^{ completed->set_value(); });
-      return true;
-    });
-    expect(done.wait_for(5s) == std::future_status::ready);
+    device_monitor.async_try_stop(
+        [&] {
+          device_monitor.async_start(kIOHIDOptionsTypeSeizeDevice, 100ms);
+          return false;
+        },
+        [&](auto value) { completion.set_value(value); });
+    if (expect(result.wait_for(5s) == std::future_status::ready)) {
+      expect(result.get() == monitor::stop_result::superseded);
+    }
     expect(close_count.load() == closes_before);
     expect(open_count.load() == opens_before + 1);
     expect(device_monitor.seized());
@@ -128,7 +131,7 @@ int main() {
       return false;
     };
     monitor device_monitor(dispatcher, run_loop, device, parameters);
-    auto connection = device_monitor.started.connect([&] { observed->set_value(); });
+    auto connection = device_monitor.started.connect([&](const auto&) { observed->set_value(); });
     device_monitor.async_start(kIOHIDOptionsTypeNone, 100ms);
     if (!expect(did_observe.wait_for(5s) == std::future_status::ready)) {
       return;
@@ -155,8 +158,11 @@ int main() {
     std::atomic<bool> first_report_seized{false};
     std::atomic<bool> presses_released{false};
     std::atomic<int> close_checks{0};
+    std::vector<monitor::stop_result> stop_results;
+    std::promise<void> completed;
+    auto did_complete = completed.get_future();
     monitor device_monitor(dispatcher, run_loop, device, {.observe_input_values = false, .observe_input_reports = true});
-    device_monitor.started.connect([&] { started.set_value(); });
+    device_monitor.started.connect([&](const auto&) { started.set_value(); });
     device_monitor.input_report_arrived.connect([&](const auto& input) {
       if (input.report_id == 1) {
         first_report_seized = input.seized;
@@ -173,10 +179,17 @@ int main() {
     }
 
     const auto try_close = [&] {
-      device_monitor.async_stop_when([&] {
-        ++close_checks;
-        return presses_released.load();
-      });
+      device_monitor.async_try_stop(
+          [&] {
+            ++close_checks;
+            return presses_released.load();
+          },
+          [&](auto result) {
+            stop_results.push_back(result);
+            if (stop_results.size() == 3) {
+              completed.set_value();
+            }
+          });
       auto completed = std::make_shared<std::promise<void>>();
       auto done = completed->get_future();
       run_loop->enqueue(^{ completed->set_value(); });
@@ -203,6 +216,94 @@ int main() {
     expect(close_checks.load() == 2);
     expect(close_count.load() == closes_before + 1);
     release_second_report.set_value();
+    if (expect(did_complete.wait_for(5s) == std::future_status::ready)) {
+      expect(stop_results == std::vector{
+                                 monitor::stop_result::deferred,
+                                 monitor::stop_result::deferred,
+                                 monitor::stop_result::stopped,
+                             });
+    }
+  };
+
+  "lifecycle notifications retain the open mode after closing"_test = [&] {
+    pqrs::dispatcher::extra::dispatcher_client gate(dispatcher);
+    std::promise<void> release_gate;
+    auto can_dispatch = release_gate.get_future();
+    auto closed = std::make_shared<std::promise<void>>();
+    auto did_close = closed->get_future();
+    std::promise<monitor::started_event> started;
+    auto started_event = started.get_future();
+    std::promise<monitor::stopped_event> stopped;
+    auto stopped_event = stopped.get_future();
+    monitor* active_monitor = nullptr;
+    monitor device_monitor(dispatcher, run_loop, device,
+                           {.observe_input_values = false,
+                            .observe_input_reports = true,
+                            .input_report_filter_started = [&] {
+                              gate.enqueue_to_dispatcher([&] { can_dispatch.wait_for(10s); });
+                              active_monitor->async_stop();
+                              run_loop->enqueue(^{ closed->set_value(); });
+                            }});
+    active_monitor = &device_monitor;
+    device_monitor.started.connect([&](const auto& event) { started.set_value(event); });
+    device_monitor.stopped.connect([&](const auto& event) { stopped.set_value(event); });
+
+    device_monitor.async_start(kIOHIDOptionsTypeSeizeDevice, 100ms);
+    expect(did_close.wait_for(5s) == std::future_status::ready);
+    expect(!device_monitor.seized());
+    release_gate.set_value();
+    if (expect(started_event.wait_for(5s) == std::future_status::ready)) {
+      expect(started_event.get().open_options == kIOHIDOptionsTypeSeizeDevice);
+    }
+    if (expect(stopped_event.wait_for(5s) == std::future_status::ready)) {
+      const auto event = stopped_event.get();
+      expect(event.previous_open_options == kIOHIDOptionsTypeSeizeDevice);
+      expect(event.reason == monitor::stop_reason::requested);
+    }
+    gate.detach_from_dispatcher();
+  };
+
+  "trying to stop an idle monitor reports stopped without a signal"_test = [&] {
+    std::promise<monitor::stop_result> completion;
+    auto result = completion.get_future();
+    bool signal_emitted = false;
+    bool on_dispatcher = false;
+    monitor device_monitor(dispatcher, run_loop, device, {.observe_input_values = false});
+    device_monitor.stopped.connect([&](const auto&) { signal_emitted = true; });
+
+    device_monitor.async_try_stop([] { return false; }, [&](auto value) {
+      on_dispatcher = device_monitor.dispatcher_thread();
+      completion.set_value(value); });
+    if (expect(result.wait_for(5s) == std::future_status::ready)) {
+      expect(result.get() == monitor::stop_result::stopped);
+      expect(on_dispatcher);
+      expect(!signal_emitted);
+    }
+  };
+
+  "destroying the monitor on the device run loop cancels queued starts and stops"_test = [&] {
+    const auto opens_before = open_count.load();
+    const auto closes_before = close_count.load();
+    auto completed = std::make_shared<std::promise<void>>();
+    auto done = completed->get_future();
+    auto stop_completed = std::make_shared<std::atomic<bool>>(false);
+
+    run_loop->enqueue(^{
+      auto device_monitor = std::make_unique<monitor>(dispatcher, run_loop, device,
+                                                      monitor::parameters{.observe_input_values = false});
+      device_monitor->async_start(kIOHIDOptionsTypeNone, 100ms);
+      device_monitor->async_try_stop([] { return true; },
+                                     [stop_completed](auto) { *stop_completed = true; });
+      device_monitor.reset();
+      // This block runs after both queued monitor callbacks have been visited.
+      run_loop->enqueue(^{ completed->set_value(); });
+    });
+
+    if (expect(done.wait_for(5s) == std::future_status::ready)) {
+      expect(open_count.load() == opens_before);
+      expect(close_count.load() == closes_before);
+      expect(!stop_completed->load());
+    }
   };
 
   run_loop->terminate();

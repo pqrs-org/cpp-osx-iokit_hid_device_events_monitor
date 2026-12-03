@@ -36,6 +36,28 @@ private:
   pqrs::dispatcher::extra::dispatcher_client_constructor_exception_guard dispatcher_client_constructor_exception_guard_{*this};
 
 public:
+  struct started_event final {
+    IOOptionBits open_options;
+  };
+
+  enum class stop_reason {
+    requested,
+    reopen,
+    device_removal,
+  };
+
+  struct stopped_event final {
+    // Empty if monitoring stopped before the device opened.
+    std::optional<IOOptionBits> previous_open_options;
+    stop_reason reason;
+  };
+
+  enum class stop_result {
+    stopped,    // The device has closed or was already closed.
+    deferred,   // Input delivery or can_close prevented this attempt.
+    superseded, // A newer request or device removal took precedence.
+  };
+
   struct input_values final {
     not_null_shared_ptr_t<std::vector<cf::cf_ptr<IOHIDValueRef>>> values;
     // The open mode when these values were received.
@@ -55,8 +77,8 @@ public:
   // Signals (invoked from the dispatcher thread)
   //
 
-  nod::signal<void()> started;
-  nod::signal<void()> stopped;
+  nod::signal<void(const started_event&)> started;
+  nod::signal<void(const stopped_event&)> stopped;
   nod::signal<void(const input_values&)> input_values_arrived;
   nod::signal<void(const input_report&)> input_report_arrived;
   nod::signal<void(const std::string&, iokit_return)> error_occurred;
@@ -143,6 +165,8 @@ public:
   }
 
   ~iokit_hid_device_events_monitor() override {
+    *run_loop_callbacks_active_ = false;
+
     //
     // dispatcher_client
     //
@@ -177,10 +201,10 @@ public:
       close_input_fence_.reset();
     }
 
-    run_loop_thread_->enqueue(^{
+    enqueue_on_run_loop([this, open_timer_interval] {
       open_timer_.start(
           [this] {
-            run_loop_thread_->enqueue(^{
+            enqueue_on_run_loop([this] {
               start();
             });
           },
@@ -189,37 +213,19 @@ public:
   }
 
   void async_stop() {
-    async_stop_when({});
+    request_stop({}, {});
   }
 
-  // Keep a seized device open until input accepted at the first stop attempt
-  // is delivered and can_close returns true on the device run loop. Retries
-  // keep the same delivery boundary. Later input does not extend it.
-  // The callback must not destroy the monitor synchronously.
-  void async_stop_when(std::function<bool()> can_close) {
-    uint64_t requested_open_options_generation = 0;
-
-    {
-      std::lock_guard<std::mutex> lock(open_options_mutex_);
-
-      if (!requested_open_options_ && !current_open_options_) {
-        return;
-      }
-
-      requested_open_options_ = std::nullopt;
-      requested_open_options_generation = ++requested_open_options_generation_;
-      if (!can_close) {
-        close_input_fence_.reset();
-      }
-    }
-
-    run_loop_thread_->enqueue(^{
-      stop({
-          .reason = stop_reason::async_stop,
-          .requested_open_options_generation = requested_open_options_generation,
-          .can_close = can_close,
-      });
-    });
+  // Attempt to stop once. For a seized device, wait for input accepted at the
+  // first attempt to be delivered before checking can_close on the device run
+  // loop. A deferred attempt leaves the device open. Retries keep the same
+  // delivery boundary even if more input arrives.
+  // can_close must not destroy the monitor synchronously.
+  // completion runs on the dispatcher after any stopped signal for this attempt.
+  // Pending completions are canceled when the monitor detaches.
+  void async_try_stop(std::function<bool()> can_close,
+                      std::function<void(stop_result)> completion) {
+    request_stop(std::move(can_close), std::move(completion));
   }
 
   [[nodiscard]] bool seized() const {
@@ -231,6 +237,56 @@ public:
   }
 
 private:
+  void enqueue_on_run_loop(std::function<void()> callback) {
+    // The device run loop serializes callbacks with cleanup. In particular,
+    // cleanup can run inline on that thread with callbacks still queued.
+    auto active = run_loop_callbacks_active_;
+    run_loop_thread_->enqueue(^{
+      if (active->load()) {
+        callback();
+      }
+    });
+  }
+
+  void request_stop(std::function<bool()> can_close,
+                    std::function<void(stop_result)> completion) {
+    uint64_t requested_open_options_generation = 0;
+    bool canceled_pending_open = false;
+
+    {
+      std::lock_guard<std::mutex> lock(open_options_mutex_);
+
+      if (!completion && !requested_open_options_ && !current_open_options_) {
+        return;
+      }
+
+      canceled_pending_open = requested_open_options_.has_value();
+      requested_open_options_ = std::nullopt;
+      requested_open_options_generation = ++requested_open_options_generation_;
+      if (!can_close) {
+        close_input_fence_.reset();
+      }
+    }
+
+    enqueue_on_run_loop([this,
+                         requested_open_options_generation,
+                         canceled_pending_open,
+                         can_close = std::move(can_close),
+                         completion = std::move(completion)] {
+      auto result = stop({
+          .reason = stop_reason::requested,
+          .requested_open_options_generation = requested_open_options_generation,
+          .can_close = can_close,
+          .canceled_pending_open = canceled_pending_open,
+      });
+      if (completion) {
+        enqueue_to_dispatcher([completion, result] {
+          completion(result);
+        });
+      }
+    });
+  }
+
   void schedule_device() {
     if (auto d = hid_device_.get_device()) {
       if (!input_report_buffer_.empty()) {
@@ -252,9 +308,7 @@ private:
   }
 
   void cleanup_device() {
-    stop({
-        .reason = stop_reason::cleanup,
-    });
+    stop({});
 
     if (auto d = hid_device_.get_device()) {
       if (!input_report_buffer_.empty()) {
@@ -304,10 +358,10 @@ private:
     // Check an open mode change before closing the current observation.
     if (needs_stop &&
         ((parameters_.can_open && !parameters_.can_open(open_options)) ||
-         !stop({
+         stop({
              .reason = stop_reason::reopen,
              .requested_open_options_generation = request_generation,
-         }))) {
+         }) != stop_result::stopped)) {
       return;
     }
 
@@ -359,25 +413,19 @@ private:
       }
     }
 
-    enqueue_to_dispatcher([this] {
-      started();
+    enqueue_to_dispatcher([this, open_options] {
+      started({.open_options = open_options});
     });
 
   finish:
     open_timer_.stop();
   }
 
-  enum class stop_reason {
-    async_stop,
-    reopen,
-    device_removal,
-    cleanup,
-  };
-
   struct stop_arguments final {
-    stop_reason reason;
+    std::optional<stop_reason> reason; // Empty during destruction.
     std::optional<uint64_t> requested_open_options_generation;
     std::function<bool()> can_close;
+    bool canceled_pending_open{false};
   };
 
   [[nodiscard]] bool is_current_request(std::optional<uint64_t> generation) const {
@@ -389,7 +437,7 @@ private:
     return *generation == requested_open_options_generation_;
   }
 
-  bool stop(stop_arguments args) {
+  stop_result stop(stop_arguments args) {
     // Since `stop()` can be called from within `start()`,
     // we must not stop `open_timer_` in `stop()` in order to preserve the retry when `IOHIDDeviceOpen` error.
 
@@ -402,30 +450,15 @@ private:
 
       if (args.requested_open_options_generation &&
           *args.requested_open_options_generation != requested_open_options_generation_) {
-        return false;
+        return stop_result::superseded;
       }
 
-      switch (args.reason) {
-        case stop_reason::async_stop:
-          should_emit_stopped = true;
-          break;
-
-        case stop_reason::reopen:
-          should_emit_stopped = current_open_options_.has_value();
-          break;
-
-        case stop_reason::device_removal:
-          should_emit_stopped = requested_open_options_.has_value() ||
-                                current_open_options_.has_value() ||
-                                input_values_queue_;
-          requested_open_options_ = std::nullopt;
-          ++requested_open_options_generation_;
-          break;
-
-        case stop_reason::cleanup:
-          requested_open_options_ = std::nullopt;
-          ++requested_open_options_generation_;
-          break;
+      if (!args.reason || args.reason == stop_reason::device_removal) {
+        should_emit_stopped = args.reason && (requested_open_options_ || current_open_options_ || input_values_queue_);
+        requested_open_options_.reset();
+        ++requested_open_options_generation_;
+      } else {
+        should_emit_stopped = current_open_options_.has_value() || args.canceled_pending_open;
       }
 
       open_options = current_open_options_;
@@ -440,14 +473,19 @@ private:
 
         std::lock_guard<std::mutex> lock(open_options_mutex_);
         if (args.requested_open_options_generation != requested_open_options_generation_) {
-          return false;
+          return stop_result::superseded;
         }
         close_input_fence_ = queued_input_sequence_;
         close_input_fence = close_input_fence_;
       }
 
-      if (completed_input_sequence_->load() < *close_input_fence || !args.can_close()) {
-        return false;
+      const auto can_close = completed_input_sequence_->load() >= *close_input_fence && args.can_close();
+      // The predicate can run while a new start or stop is requested.
+      if (!is_current_request(args.requested_open_options_generation)) {
+        return stop_result::superseded;
+      }
+      if (!can_close) {
+        return stop_result::deferred;
       }
 
       // Forward values that arrived during the predicate before posting stopped.
@@ -455,9 +493,8 @@ private:
       input_values_available_callback(input_values_queue_capacity_);
     }
 
-    // The close predicate can run while a new start or stop is requested.
     if (!is_current_request(args.requested_open_options_generation)) {
-      return false;
+      return stop_result::superseded;
     }
 
     //
@@ -481,11 +518,11 @@ private:
     }
 
     if (should_emit_stopped) {
-      enqueue_to_dispatcher([this] {
-        stopped();
+      enqueue_to_dispatcher([this, event = stopped_event{.previous_open_options = open_options, .reason = *args.reason}] {
+        stopped(event);
       });
     }
-    return true;
+    return stop_result::stopped;
   }
 
   void start_input_values_queue() {
@@ -702,6 +739,7 @@ private:
   }
 
   not_null_shared_ptr_t<cf::run_loop_thread> run_loop_thread_;
+  not_null_shared_ptr_t<std::atomic<bool>> run_loop_callbacks_active_ = std::make_shared<std::atomic<bool>>(true);
   iokit_hid_device hid_device_;
   parameters parameters_;
 

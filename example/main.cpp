@@ -81,11 +81,13 @@ int main() {
           });
       monitors.insert_or_assign(registry_entry_id, m);
 
-      m->started.connect([registry_entry_id] {
-        std::cout << "started " << registry_entry_id << std::endl;
+      m->started.connect([registry_entry_id](const auto& event) {
+        std::cout << "started " << registry_entry_id
+                  << " seized:" << ((event.open_options & kIOHIDOptionsTypeSeizeDevice) != 0)
+                  << std::endl;
       });
 
-      m->stopped.connect([registry_entry_id] {
+      m->stopped.connect([registry_entry_id](const auto&) {
         std::cout << "stopped " << registry_entry_id << std::endl;
       });
 
