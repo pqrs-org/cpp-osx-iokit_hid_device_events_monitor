@@ -203,17 +203,21 @@ private:
   }
 
   [[nodiscard]] bool watch_dispatcher() {
-    // Poll while seized so dispatcher shutdown is detected even without input.
+    // Poll while the native device is seized, even before publication.
     // Reuse the timer for bounded close retries after an input overrun.
     auto weak = weak_from_this();
     dispatcher_watch_timer_ = cf::adopt_cf_ptr(CFRunLoopTimerCreateWithHandler(
         kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + dispatcher_watch_interval_, dispatcher_watch_interval_, 0, 0,
         ^(CFRunLoopTimerRef) {
-          if (auto self = weak.lock(); self && self->connection_ && self->notifications_->active) {
-            if (self->automatic_release_ && self->automatic_release_->attempts > 0) {
-              self->try_automatic_release();
+          if (auto self = weak.lock(); self && self->notifications_->active && self->native_open_options()) {
+            if (self->automatic_release_) {
+              // A release with zero attempts is already queued by the input path.
+              if (self->automatic_release_->attempts > 0) {
+                self->try_automatic_release();
+              }
             } else if (!self->notifications_->can_deliver()) {
-              self->schedule_release_after_delivery_failure();
+              self->automatic_release_ = {stop_reason::requested, 0};
+              self->try_automatic_release();
             }
           }
         }));
@@ -318,16 +322,17 @@ private:
     }
     iokit_return result = IOHIDDeviceOpen(*device, start.options);
     if (!result) {
-      stop_watching_dispatcher();
       pause_values_queue();
       release_values_queue();
       // IOKit can leave its user client open on kIOReturnExclusiveAccess.
-      // Close it before retrying, without publishing a connection.
+      // Keep watching the dispatcher if rollback cannot close it.
       if (result.exclusive_access()) {
         unannounced_open_options_ = start.options;
         if (!close_connection(stop_reason::requested)) {
           return;
         }
+      } else {
+        stop_watching_dispatcher();
       }
       if (is_device_gone(result)) {
         handle_removal(false);
@@ -351,10 +356,9 @@ private:
         const error_event error{error_source::input_report_filter_started, kIOReturnError};
         publish_error(error);
 
-        // Keep the native open options for a later cleanup attempt if close
-        // fails. The connection was never published and must not deliver input.
+        // Keep watching the dispatcher until the unpublished native open
+        // is closed. It must not deliver input even if rollback fails.
         unannounced_open_options_ = start.options;
-        stop_watching_dispatcher();
         pause_values_queue();
         release_values_queue();
         if (close_connection(stop_reason::requested)) {
@@ -625,7 +629,7 @@ private:
   };
   std::optional<automatic_release> automatic_release_;
   std::optional<connection> connection_;
-  // Retained only when closing an open that returned exclusive access failed.
+  // Native open options retained while rolling back an unpublished connection.
   std::optional<IOOptionBits> unannounced_open_options_;
   uint64_t last_connection_id_{0};
   uint64_t queued_input_sequence_{0};

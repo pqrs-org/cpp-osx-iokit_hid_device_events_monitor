@@ -965,6 +965,43 @@ int main() {
     expect(eq(stops, size_t{0}));
   };
 
+  "dispatcher termination retries closing an unpublished seized device"_test = [] {
+    for (const auto open_result : {kIOReturnSuccess, kIOReturnExclusiveAccess}) {
+      fixture f;
+      auto m = f.make_monitor({
+          .observe_input_values = false,
+          .observe_input_reports = true,
+          .input_report_filter_started = [] { throw std::runtime_error("filter initialization failed"); },
+      });
+      size_t transitions = 0;
+      auto subscription = m->connect({
+          .started = [&](const auto&) { ++transitions; },
+          .stopped = [&](const auto&) { ++transitions; },
+      });
+      f.iokit.open_result = open_result;
+      f.iokit.close_result = kIOReturnBusy;
+      f.iokit.on_close = [] {
+        if (backend->closes == 2) {
+          backend->close_result = kIOReturnSuccess;
+        }
+      };
+
+      const auto failed = start(*m, kIOHIDOptionsTypeSeizeDevice);
+      expect(failed.status == status::failed);
+      expect(!failed.device_connection.has_value());
+      expect(f.iokit.closes == 1);
+      expect(f.iokit.native_open.load());
+      expect(!m->seized());
+
+      f.dispatcher->terminate();
+      f.wait_for_timer(1250ms);
+      expect(f.iokit.closes == 3);
+      expect(f.iokit.last_close_options == kIOHIDOptionsTypeSeizeDevice);
+      expect(!f.iokit.native_open.load());
+      expect(eq(transitions, size_t{0}));
+    }
+  };
+
   "reports outlive delivery and a throwing filter emits a typed error"_test = [] {
     fixture f;
     notification<monitor::error_event> error;
