@@ -1,5 +1,4 @@
 [
-  "nod",
   "pqrs_cf_run_loop_thread",
   "pqrs_dispatcher",
   "pqrs_osx_autorelease_pool",
@@ -7,5 +6,6 @@
   "pqrs_osx_iokit_hid_device",
   "pqrs_osx_iokit_hid_manager",
   "pqrs_osx_iokit_return",
+  "pqrs_signal_slot",
   "ut"
 ]

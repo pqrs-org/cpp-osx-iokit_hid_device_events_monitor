@@ -12,13 +12,13 @@ See [example/main.cpp](example/main.cpp) for configuration examples.
 
 cpp-osx-iokit_hid_device_events_monitor depends on the following classes.
 
-- [Nod](https://github.com/fr00b0/nod)
 - [pqrs::cf::run_loop_thread](https://github.com/pqrs-org/cpp-cf-run_loop_thread)
 - [pqrs::dispatcher](https://github.com/pqrs-org/cpp-dispatcher)
 - [pqrs::gsl](https://github.com/pqrs-org/cpp-gsl)
 - [pqrs::osx::chrono](https://github.com/pqrs-org/cpp-osx-chrono)
 - [pqrs::osx::iokit_hid_device](https://github.com/pqrs-org/cpp-osx-iokit_hid_device)
 - [pqrs::osx::iokit_return](https://github.com/pqrs-org/cpp-osx-iokit_return)
+- [pqrs::signal_slot](https://github.com/pqrs-org/cpp-signal_slot)
 
 ## Install
 

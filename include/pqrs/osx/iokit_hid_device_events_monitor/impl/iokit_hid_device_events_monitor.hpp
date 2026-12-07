@@ -19,18 +19,26 @@ inline iokit_hid_device_events_monitor::iokit_hid_device_events_monitor(std::wea
                                                                         IOHIDDeviceRef device,
                                                                         const parameters& parameters)
     : delivery_(std::make_shared<delivery>(std::move(dispatcher))),
-      run_loop_state_(std::make_shared<run_loop_state>(std::move(run_loop_thread), device, parameters, delivery_)),
-      started(delivery_->started),
-      stopped(delivery_->stopped),
-      device_removed(delivery_->device_removed),
-      input_values_arrived(delivery_->input_values_arrived),
-      input_report_arrived(delivery_->input_report_arrived),
-      error_occurred(delivery_->error_occurred) {
+      run_loop_state_(std::make_shared<run_loop_state>(std::move(run_loop_thread), device, parameters, delivery_)) {
   run_loop_state_->register_device();
 }
 
 inline iokit_hid_device_events_monitor::~iokit_hid_device_events_monitor() {
   run_loop_state_->dispose();
+}
+
+inline signal_slot::scoped_connection iokit_hid_device_events_monitor::connect(const handlers& callbacks) {
+  auto weak = std::weak_ptr(delivery_);
+  auto copy = callbacks;
+  if (auto state = weak.lock()) {
+    return state->connect(copy);
+  }
+  return {};
+}
+
+inline signal_slot::scoped_connection iokit_hid_device_events_monitor::connect(handlers&& callbacks) {
+  auto state = delivery_;
+  return state->connect(callbacks);
 }
 
 inline void iokit_hid_device_events_monitor::async_start(IOOptionBits options,

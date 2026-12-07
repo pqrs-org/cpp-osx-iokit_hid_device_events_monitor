@@ -11,13 +11,13 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
-#include <nod/nod.hpp>
 #include <optional>
 #include <pqrs/cf/run_loop_thread.hpp>
 #include <pqrs/dispatcher.hpp>
 #include <pqrs/gsl.hpp>
 #include <pqrs/osx/chrono.hpp>
 #include <pqrs/osx/iokit_return.hpp>
+#include <pqrs/signal_slot/scoped_connection.hpp>
 #include <span>
 #include <string>
 #include <vector>
@@ -84,7 +84,7 @@ public:
 
   struct input_report final {
     uint32_t report_id;
-    // The bytes are valid only for the duration of the signal invocation.
+    // The bytes are valid only for the duration of the handler invocation.
     std::span<const uint8_t> report;
     chrono::absolute_time_point time_stamp;
     connection source;
@@ -116,17 +116,23 @@ private:
   std::shared_ptr<run_loop_state> run_loop_state_;
 
 public:
-  // The dispatcher invokes signals and completion handlers. State signals
-  // describe actual transitions and precede their corresponding completion.
-  nod::signal<void(const started_event&)>& started;
-  nod::signal<void(const stopped_event&)>& stopped;
-  // Emitted once on removal, including when idle.
-  nod::signal<void()>& device_removed;
-  // Input delivery is bounded per monitor. If the dispatcher falls behind,
-  // an overrun is reported and the run loop attempts to close the connection.
-  nod::signal<void(const input_values&)>& input_values_arrived;
-  nod::signal<void(const input_report&)>& input_report_arrived;
-  nod::signal<void(const std::string&, iokit_return)>& error_occurred;
+  struct handlers final {
+    std::function<void(const started_event&)> started{};
+    std::function<void(const stopped_event&)> stopped{};
+    // Emitted once on removal, including when idle.
+    std::function<void()> device_removed{};
+    // Input delivery is bounded. On overrun the run loop attempts to close.
+    std::function<void(const input_values&)> input_values_arrived{};
+    std::function<void(const input_report&)> input_report_arrived{};
+    std::function<void(const std::string&, iokit_return)> error_occurred{};
+  };
+
+  // The dispatcher invokes handlers. State notifications precede their
+  // corresponding completion. Omitted handlers are ignored.
+  // Reset or destroy the returned connection outside its callbacks.
+  // If a handler throws, delivery continues and the first exception is rethrown.
+  [[nodiscard]] signal_slot::scoped_connection connect(const handlers& callbacks);
+  [[nodiscard]] signal_slot::scoped_connection connect(handlers&& callbacks);
 
   iokit_hid_device_events_monitor(const iokit_hid_device_events_monitor&) = delete;
   iokit_hid_device_events_monitor& operator=(const iokit_hid_device_events_monitor&) = delete;

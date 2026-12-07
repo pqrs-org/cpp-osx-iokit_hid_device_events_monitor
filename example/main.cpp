@@ -49,7 +49,11 @@ int main() {
                                                                      execute_with_autorelease_pool);
 
   using monitor = pqrs::osx::iokit_hid_device_events_monitor;
-  std::unordered_map<pqrs::osx::iokit_registry_entry_id::value_t, pqrs::not_null_shared_ptr_t<monitor>> monitors;
+  struct monitored_device final {
+    pqrs::not_null_shared_ptr_t<monitor> monitor_instance;
+    pqrs::signal_slot::scoped_connection subscription;
+  };
+  std::unordered_map<pqrs::osx::iokit_registry_entry_id::value_t, monitored_device> monitors;
 
   std::vector<pqrs::cf::cf_ptr<CFDictionaryRef>> matching_dictionaries{
       pqrs::osx::iokit_hid_manager::make_matching_dictionary(
@@ -69,89 +73,77 @@ int main() {
                                                                     run_loop_thread,
                                                                     matching_dictionaries);
 
-  hid_manager->device_matched.connect([dispatcher, run_loop_thread, &monitors](auto&& registry_entry_id, auto&& device_ptr) {
-    if (device_ptr) {
-      auto hid_device = pqrs::osx::iokit_hid_device(*device_ptr);
-      std::cout << "device_matched registry_entry_id:" << registry_entry_id << std::endl;
-      if (auto manufacturer = hid_device.find_string_property(CFSTR(kIOHIDManufacturerKey))) {
-        std::cout << "  manufacturer:" << escape_device_name(*manufacturer) << std::endl;
-      }
-      if (auto product = hid_device.find_string_property(CFSTR(kIOHIDProductKey))) {
-        std::cout << "  product:" << escape_device_name(*product) << std::endl;
-      }
-      if (auto vendor_id = hid_device.find_int64_property(CFSTR(kIOHIDVendorIDKey))) {
-        std::cout << "  vendor_id:" << *vendor_id << std::endl;
-      }
-      if (auto product_id = hid_device.find_int64_property(CFSTR(kIOHIDProductIDKey))) {
-        std::cout << "  product_id:" << *product_id << std::endl;
-      }
-
-      auto m = std::make_shared<monitor>(
-          dispatcher,
-          run_loop_thread,
-          *device_ptr,
-          // The default observes input values only. Set both observation flags
-          // to true to receive both input_values_arrived and input_report_arrived.
-          // Set observe_input_values to false for input reports only.
-          monitor::parameters{
-              .observe_input_values = true,
-              .observe_input_reports = true,
-              .input_report_filter = [](auto report_id, auto) {
-                return report_id == 1;
-              },
-          });
-      monitors.insert_or_assign(registry_entry_id, m);
-
-      m->started.connect([registry_entry_id](const auto& event) {
-        std::cout << "started " << registry_entry_id
-                  << " connection:" << event.opened.id
-                  << " seized:" << event.opened.seized()
-                  << std::endl;
-      });
-
-      m->stopped.connect([registry_entry_id](const auto& event) {
-        std::cout << "stopped " << registry_entry_id
-                  << " connection:" << event.closed.id << std::endl;
-      });
-
-      m->input_values_arrived.connect([](const auto& input) {
-        for (const auto& value_ptr : *input.values) {
-          if (auto e = IOHIDValueGetElement(*value_ptr)) {
-            std::cout << "value:"
-                      << IOHIDElementGetUsagePage(e) << "," << IOHIDElementGetUsage(e)
-                      << " " << IOHIDValueGetIntegerValue(*value_ptr)
-                      << " (" << CFGetRetainCount(*value_ptr) << ")"
-                      << " seized:" << input.source.seized()
-                      << std::endl;
-          }
-        }
-      });
-
-      m->input_report_arrived.connect([](const auto& input) {
-        std::cout << "input_report:"
-                  << input.report_id
-                  << " (" << input.report.size() << " bytes)"
-                  << " time_stamp:" << input.time_stamp
-                  << " seized:" << input.source.seized()
-                  << std::endl;
-      });
-
-      m->error_occurred.connect([](auto&& message, auto&& iokit_return) {
-        std::cerr << "error_occurred " << message << " " << iokit_return << std::endl;
-      });
-
-      m->async_start(kIOHIDOptionsTypeNone,
-                     std::chrono::milliseconds(3000));
+  auto on_device_matched = [dispatcher, run_loop_thread, &monitors](auto registry_entry_id, const auto& device_ptr) {
+    if (!device_ptr) {
+      return;
     }
-  });
+    auto hid_device = pqrs::osx::iokit_hid_device(*device_ptr);
+    std::cout << "device_matched registry_entry_id:" << registry_entry_id << std::endl;
+    if (auto manufacturer = hid_device.find_string_property(CFSTR(kIOHIDManufacturerKey))) {
+      std::cout << "  manufacturer:" << escape_device_name(*manufacturer) << std::endl;
+    }
+    if (auto product = hid_device.find_string_property(CFSTR(kIOHIDProductKey))) {
+      std::cout << "  product:" << escape_device_name(*product) << std::endl;
+    }
+    if (auto vendor_id = hid_device.find_int64_property(CFSTR(kIOHIDVendorIDKey))) {
+      std::cout << "  vendor_id:" << *vendor_id << std::endl;
+    }
+    if (auto product_id = hid_device.find_int64_property(CFSTR(kIOHIDProductIDKey))) {
+      std::cout << "  product_id:" << *product_id << std::endl;
+    }
 
-  hid_manager->device_terminated.connect([&monitors](auto&& registry_entry_id) {
-    std::cout << "device_terminated registry_entry_id:" << registry_entry_id << std::endl;
-    monitors.erase(registry_entry_id);
-  });
+    auto m = std::make_shared<monitor>(
+        dispatcher,
+        run_loop_thread,
+        *device_ptr,
+        // The default observes input values only. Set both observation flags
+        // to true to receive both input_values_arrived and input_report_arrived.
+        // Set observe_input_values to false for input reports only.
+        monitor::parameters{
+            .observe_input_values = true,
+            .observe_input_reports = true,
+            .input_report_filter = [](auto report_id, auto) {
+              return report_id == 1;
+            },
+        });
+    auto subscription = m->connect({
+        .started = [registry_entry_id](const auto& event) { std::cout << "started " << registry_entry_id
+                                                                      << " connection:" << event.opened.id
+                                                                      << " seized:" << event.opened.seized()
+                                                                      << std::endl; },
+        .stopped = [registry_entry_id](const auto& event) { std::cout << "stopped " << registry_entry_id
+                                                                      << " connection:" << event.closed.id << std::endl; },
+        .input_values_arrived = [](const auto& input) {
+          for (const auto& value_ptr : *input.values) {
+            if (auto e = IOHIDValueGetElement(*value_ptr)) {
+              std::cout << "value:"
+                        << IOHIDElementGetUsagePage(e) << "," << IOHIDElementGetUsage(e)
+                        << " " << IOHIDValueGetIntegerValue(*value_ptr)
+                        << " (" << CFGetRetainCount(*value_ptr) << ")"
+                        << " seized:" << input.source.seized()
+                        << std::endl;
+            }
+          } },
+        .input_report_arrived = [](const auto& input) { std::cout << "input_report:"
+                                                                  << input.report_id
+                                                                  << " (" << input.report.size() << " bytes)"
+                                                                  << " time_stamp:" << input.time_stamp
+                                                                  << " seized:" << input.source.seized()
+                                                                  << std::endl; },
+        .error_occurred = [](auto&& message, auto&& iokit_return) { std::cerr << "error_occurred " << message << " " << iokit_return << std::endl; },
+    });
+    monitors.insert_or_assign(registry_entry_id, monitored_device{m, std::move(subscription)});
 
-  hid_manager->error_occurred.connect([](auto&& message, auto&& iokit_return) {
-    std::cerr << "error_occurred " << message << " " << iokit_return << std::endl;
+    m->async_start(kIOHIDOptionsTypeNone,
+                   std::chrono::milliseconds(3000));
+  };
+
+  auto manager_subscription = hid_manager->connect({
+      .device_matched = std::move(on_device_matched),
+      .device_terminated = [&monitors](auto registry_entry_id) {
+        std::cout << "device_terminated registry_entry_id:" << registry_entry_id << std::endl;
+        monitors.erase(registry_entry_id); },
+      .error_occurred = [](const auto& message, auto iokit_return) { std::cerr << "error_occurred " << message << " " << iokit_return << std::endl; },
   });
 
   hid_manager->async_start();
@@ -162,21 +154,31 @@ int main() {
 
   // ============================================================
 
+  auto stopped = pqrs::make_thread_wait();
+  const auto stop_requested = hid_manager->async_stop([stopped] { stopped->notify(); });
+  if (stop_requested) {
+    stopped->wait_notice();
+  } else {
+    std::cerr << "Failed to submit the HID manager stop request." << std::endl;
+  }
+  manager_subscription.reset();
   hid_manager = nullptr;
 
-  std::vector<std::future<void>> shutdowns;
-  for (const auto& [registry_entry_id, m] : monitors) {
-    auto done = std::make_shared<std::promise<void>>();
-    shutdowns.push_back(done->get_future());
-    m->async_shutdown([done, registry_entry_id](const monitor::request_result& result) {
-      if (result.error) {
-        std::cerr << "shutdown " << registry_entry_id << " " << *result.error << std::endl;
-      }
-      done->set_value();
-    });
-  }
-  for (auto& shutdown : shutdowns) {
-    shutdown.get();
+  if (stop_requested) {
+    std::vector<std::future<void>> shutdowns;
+    for (const auto& [registry_entry_id, entry] : monitors) {
+      auto done = std::make_shared<std::promise<void>>();
+      shutdowns.push_back(done->get_future());
+      entry.monitor_instance->async_shutdown([done, registry_entry_id](const monitor::request_result& result) {
+        if (result.error) {
+          std::cerr << "shutdown " << registry_entry_id << " " << *result.error << std::endl;
+        }
+        done->set_value();
+      });
+    }
+    for (auto& shutdown : shutdowns) {
+      shutdown.get();
+    }
   }
   monitors.clear();
 
@@ -188,5 +190,5 @@ int main() {
 
   std::cout << "finished" << std::endl;
 
-  return 0;
+  return stop_requested ? 0 : 1;
 }
