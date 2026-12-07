@@ -884,6 +884,87 @@ int main() {
     expect(!m->seized());
   };
 
+  "a throwing filter initializer rolls back the open before publishing a connection"_test = [] {
+    fixture f;
+    int initializations = 0;
+    auto m = f.make_monitor({
+        .observe_input_values = true,
+        .observe_input_reports = true,
+        .input_report_filter_started = [&] {
+          if (++initializations == 1) {
+            throw std::runtime_error("filter initialization failed");
+          }
+        },
+    });
+    size_t starts = 0;
+    size_t stops = 0;
+    notification<monitor::input_report> report;
+    notification<monitor::error_event> reported_error;
+    auto subscription = m->connect({
+        .started = [&](const auto&) { ++starts; },
+        .stopped = [&](const auto&) { ++stops; },
+        .input_report_arrived = report.callback(),
+        .error_occurred = reported_error.callback(),
+    });
+
+    const auto result = start(*m, kIOHIDOptionsTypeSeizeDevice);
+    expect(result.status == status::failed);
+    expect(!result.device_connection.has_value());
+    const auto error = reported_error.get();
+    expect(error.source == error_source::input_report_filter_started);
+    expect(result.error && result.error->source == error.source && result.error->code == error.code);
+    expect(eq(starts, size_t{0}));
+    expect(eq(stops, size_t{0}));
+    expect(f.iokit.closes == 1);
+    expect(f.iokit.queue_unschedules == 1);
+    expect(!f.iokit.native_open.load());
+    expect(!m->seized());
+
+    f.run_loop->enqueue(^{ backend->report(1); });
+    f.sync_run_loop();
+    expect(start(*m).status == status::started);
+    f.run_loop->enqueue(^{ backend->report(2); });
+    expect(eq(report.get().report_id, 2u));
+    expect(eq(starts, size_t{1}));
+  };
+
+  "a failed filter rollback leaves an unpublished open available for a later close"_test = [] {
+    fixture f;
+    auto m = f.make_monitor({
+        .observe_input_values = true,
+        .observe_input_reports = true,
+        .input_report_filter_started = [] { throw std::runtime_error("filter initialization failed"); },
+    });
+    size_t starts = 0;
+    size_t stops = 0;
+    std::vector<monitor::error_source> errors;
+    auto subscription = m->connect({
+        .started = [&](const auto&) { ++starts; },
+        .stopped = [&](const auto&) { ++stops; },
+        .error_occurred = [&](const auto& error) { errors.push_back(error.source); },
+    });
+
+    f.iokit.close_result = kIOReturnBusy;
+    const auto failed = start(*m, kIOHIDOptionsTypeSeizeDevice);
+    expect(failed.status == status::failed);
+    expect(!failed.device_connection.has_value());
+    expect(failed.error && failed.error->source == error_source::close_device);
+    expect((errors == std::vector{error_source::input_report_filter_started, error_source::close_device}));
+    expect(f.iokit.native_open.load());
+    expect(f.iokit.queue_unschedules == 1);
+    expect(!m->seized());
+
+    f.iokit.close_result = kIOReturnSuccess;
+    const auto cleanup = stop(*m);
+    expect(cleanup.status == status::stopped);
+    expect(!cleanup.device_connection.has_value());
+    expect(!f.iokit.native_open.load());
+    expect(f.iokit.closes == 2);
+    expect(f.iokit.last_close_options == kIOHIDOptionsTypeSeizeDevice);
+    expect(eq(starts, size_t{0}));
+    expect(eq(stops, size_t{0}));
+  };
+
   "reports outlive delivery and a throwing filter emits a typed error"_test = [] {
     fixture f;
     notification<monitor::error_event> error;

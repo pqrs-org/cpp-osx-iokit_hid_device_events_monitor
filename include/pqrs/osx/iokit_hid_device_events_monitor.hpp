@@ -157,7 +157,8 @@ public:
     // submit requests and must return without running a nested run loop or
     // waiting for monitor work.
     std::function<bool(uint32_t, std::span<const uint8_t>)> input_report_filter;
-    // Reset filter state after each successful open before delivering reports.
+    // Reset filter state after each native open. Throwing fails the start
+    // before the connection is published.
     std::function<void()> input_report_filter_started;
     // Returning false preserves any existing connection.
     std::function<bool(IOOptionBits)> can_open;

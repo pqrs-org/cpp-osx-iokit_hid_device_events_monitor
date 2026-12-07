@@ -344,15 +344,27 @@ private:
       return;
     }
 
-    connection_ = connection{++last_connection_id_, start.options};
-    notifications_->seized = connection_->seized();
     if (!report_buffer_.empty() && parameters_.input_report_filter_started) {
       try {
         parameters_.input_report_filter_started();
       } catch (...) {
-        publish_error({error_source::input_report_filter_started, kIOReturnError});
+        const error_event error{error_source::input_report_filter_started, kIOReturnError};
+        publish_error(error);
+
+        // Keep the native open options for a later cleanup attempt if close
+        // fails. The connection was never published and must not deliver input.
+        unannounced_open_options_ = start.options;
+        stop_watching_dispatcher();
+        pause_values_queue();
+        release_values_queue();
+        if (close_connection(stop_reason::requested)) {
+          finish_pending({request_status::failed, {}, error});
+        }
+        return;
       }
     }
+    connection_ = connection{++last_connection_id_, start.options};
+    notifications_->seized = connection_->seized();
     if (!notifications_->post([event = started_event{*connection_}](delivery& output) {
           output.started(event);
         })) {

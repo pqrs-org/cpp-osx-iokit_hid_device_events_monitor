@@ -2,6 +2,8 @@
 #include <IOKit/hid/IOHIDUsageTables.h>
 #include <IOKit/hid/IOHIDValue.h>
 #include <csignal>
+#include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <future>
 #include <iomanip>
@@ -9,12 +11,11 @@
 #include <pqrs/osx/autorelease_pool.hpp>
 #include <pqrs/osx/iokit_hid_device_events_monitor.hpp>
 #include <pqrs/osx/iokit_hid_manager.hpp>
+#include <pthread.h>
 #include <sstream>
 #include <string_view>
 
 namespace {
-auto global_wait = pqrs::make_thread_wait();
-
 std::string escape_device_name(std::string_view name) {
   std::ostringstream escaped;
   escaped << std::hex << std::setfill('0');
@@ -38,9 +39,14 @@ void execute_with_autorelease_pool(const std::function<void()>& function) {
 } // namespace
 
 int main() {
-  std::signal(SIGINT, [](int) {
-    global_wait->notify();
-  });
+  // Workers inherit this mask. The main thread receives SIGINT with sigwait.
+  sigset_t signals;
+  sigemptyset(&signals);
+  sigaddset(&signals, SIGINT);
+  if (const auto error = pthread_sigmask(SIG_BLOCK, &signals, nullptr); error != 0) {
+    std::cerr << "pthread_sigmask failed: " << std::strerror(error) << std::endl;
+    return EXIT_FAILURE;
+  }
 
   auto time_source = std::make_shared<pqrs::dispatcher::hardware_time_source>();
   auto dispatcher = std::make_shared<pqrs::dispatcher::dispatcher>(time_source,
@@ -151,7 +157,11 @@ int main() {
 
   // ============================================================
 
-  global_wait->wait_notice();
+  int received_signal = 0;
+  const auto wait_error = sigwait(&signals, &received_signal);
+  if (wait_error != 0) {
+    std::cerr << "sigwait failed: " << std::strerror(wait_error) << std::endl;
+  }
 
   // ============================================================
 
@@ -202,5 +212,5 @@ int main() {
 
   std::cout << "finished" << std::endl;
 
-  return shutdowns_succeeded ? 0 : 1;
+  return wait_error == 0 && shutdowns_succeeded ? EXIT_SUCCESS : EXIT_FAILURE;
 }
