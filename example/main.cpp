@@ -3,13 +3,33 @@
 #include <IOKit/hid/IOHIDValue.h>
 #include <csignal>
 #include <functional>
+#include <future>
+#include <iomanip>
 #include <memory>
 #include <pqrs/osx/autorelease_pool.hpp>
 #include <pqrs/osx/iokit_hid_device_events_monitor.hpp>
 #include <pqrs/osx/iokit_hid_manager.hpp>
+#include <sstream>
+#include <string_view>
 
 namespace {
 auto global_wait = pqrs::make_thread_wait();
+
+std::string escape_device_name(std::string_view name) {
+  std::ostringstream escaped;
+  escaped << std::hex << std::setfill('0');
+  for (unsigned char byte : name) {
+    // Preserve UTF-8 text while escaping terminal controls and backslashes.
+    if (byte < 0x20 || byte == 0x7f) {
+      escaped << "\\x" << std::setw(2) << static_cast<unsigned int>(byte);
+    } else if (byte == '\\') {
+      escaped << "\\\\";
+    } else {
+      escaped << byte;
+    }
+  }
+  return escaped.str();
+}
 
 void execute_with_autorelease_pool(const std::function<void()>& function) {
   pqrs::osx::autorelease_pool::scoped_autorelease_pool pool;
@@ -28,7 +48,8 @@ int main() {
   auto run_loop_thread = std::make_shared<pqrs::cf::run_loop_thread>(pqrs::cf::run_loop_thread::failure_policy::abort,
                                                                      execute_with_autorelease_pool);
 
-  std::unordered_map<pqrs::osx::iokit_registry_entry_id::value_t, pqrs::not_null_shared_ptr_t<pqrs::osx::iokit_hid_device_events_monitor>> monitors;
+  using monitor = pqrs::osx::iokit_hid_device_events_monitor;
+  std::unordered_map<pqrs::osx::iokit_registry_entry_id::value_t, pqrs::not_null_shared_ptr_t<monitor>> monitors;
 
   std::vector<pqrs::cf::cf_ptr<CFDictionaryRef>> matching_dictionaries{
       pqrs::osx::iokit_hid_manager::make_matching_dictionary(
@@ -53,10 +74,10 @@ int main() {
       auto hid_device = pqrs::osx::iokit_hid_device(*device_ptr);
       std::cout << "device_matched registry_entry_id:" << registry_entry_id << std::endl;
       if (auto manufacturer = hid_device.find_string_property(CFSTR(kIOHIDManufacturerKey))) {
-        std::cout << "  manufacturer:" << *manufacturer << std::endl;
+        std::cout << "  manufacturer:" << escape_device_name(*manufacturer) << std::endl;
       }
       if (auto product = hid_device.find_string_property(CFSTR(kIOHIDProductKey))) {
-        std::cout << "  product:" << *product << std::endl;
+        std::cout << "  product:" << escape_device_name(*product) << std::endl;
       }
       if (auto vendor_id = hid_device.find_int64_property(CFSTR(kIOHIDVendorIDKey))) {
         std::cout << "  vendor_id:" << *vendor_id << std::endl;
@@ -65,14 +86,14 @@ int main() {
         std::cout << "  product_id:" << *product_id << std::endl;
       }
 
-      auto m = std::make_shared<pqrs::osx::iokit_hid_device_events_monitor>(
+      auto m = std::make_shared<monitor>(
           dispatcher,
           run_loop_thread,
           *device_ptr,
           // The default observes input values only. Set both observation flags
           // to true to receive both input_values_arrived and input_report_arrived.
           // Set observe_input_values to false for input reports only.
-          pqrs::osx::iokit_hid_device_events_monitor::parameters{
+          monitor::parameters{
               .observe_input_values = true,
               .observe_input_reports = true,
               .input_report_filter = [](auto report_id, auto) {
@@ -83,12 +104,14 @@ int main() {
 
       m->started.connect([registry_entry_id](const auto& event) {
         std::cout << "started " << registry_entry_id
-                  << " seized:" << ((event.open_options & kIOHIDOptionsTypeSeizeDevice) != 0)
+                  << " connection:" << event.opened.id
+                  << " seized:" << event.opened.seized()
                   << std::endl;
       });
 
-      m->stopped.connect([registry_entry_id](const auto&) {
-        std::cout << "stopped " << registry_entry_id << std::endl;
+      m->stopped.connect([registry_entry_id](const auto& event) {
+        std::cout << "stopped " << registry_entry_id
+                  << " connection:" << event.closed.id << std::endl;
       });
 
       m->input_values_arrived.connect([](const auto& input) {
@@ -98,7 +121,7 @@ int main() {
                       << IOHIDElementGetUsagePage(e) << "," << IOHIDElementGetUsage(e)
                       << " " << IOHIDValueGetIntegerValue(*value_ptr)
                       << " (" << CFGetRetainCount(*value_ptr) << ")"
-                      << " seized:" << input.seized
+                      << " seized:" << input.source.seized()
                       << std::endl;
           }
         }
@@ -109,7 +132,7 @@ int main() {
                   << input.report_id
                   << " (" << input.report.size() << " bytes)"
                   << " time_stamp:" << input.time_stamp
-                  << " seized:" << input.seized
+                  << " seized:" << input.source.seized()
                   << std::endl;
       });
 
@@ -140,6 +163,21 @@ int main() {
   // ============================================================
 
   hid_manager = nullptr;
+
+  std::vector<std::future<void>> shutdowns;
+  for (const auto& [registry_entry_id, m] : monitors) {
+    auto done = std::make_shared<std::promise<void>>();
+    shutdowns.push_back(done->get_future());
+    m->async_shutdown([done, registry_entry_id](const monitor::request_result& result) {
+      if (result.error) {
+        std::cerr << "shutdown " << registry_entry_id << " " << *result.error << std::endl;
+      }
+      done->set_value();
+    });
+  }
+  for (auto& shutdown : shutdowns) {
+    shutdown.get();
+  }
   monitors.clear();
 
   run_loop_thread->terminate();
