@@ -196,7 +196,7 @@ private:
           }
         }));
     if (!retry_timer_) {
-      report_failure("CFRunLoopTimerCreateWithHandler", kIOReturnNoResources);
+      report_failure({error_source::open_retry_timer, kIOReturnNoResources});
       return;
     }
     CFRunLoopAddTimer(run_loop_thread_->get_run_loop(), *retry_timer_, kCFRunLoopCommonModes);
@@ -244,7 +244,7 @@ private:
 
     auto& start = std::get<start_request>(pending_->action);
     if (start.retry_interval < std::chrono::milliseconds::zero()) {
-      finish_pending({request_status::failed, connection_, kIOReturnBadArgument});
+      finish_pending({request_status::failed, connection_, error_event{error_source::invalid_retry_interval, kIOReturnBadArgument}});
       return;
     }
     if (connection_ && connection_->open_options == start.options && !automatic_release_) {
@@ -258,7 +258,7 @@ private:
     }
 
     if (report_buffer_size_exceeded_) {
-      report_failure("HID maximum input report size exceeds the monitor limit", kIOReturnMessageTooLarge);
+      report_failure({error_source::report_size_limit, kIOReturnMessageTooLarge});
       return;
     }
 
@@ -268,7 +268,7 @@ private:
         allowed = parameters_.can_open(start.options);
       } catch (...) {
         if (is_current_request()) {
-          report_failure("can_open", kIOReturnError);
+          report_failure({error_source::can_open, kIOReturnError});
         }
         return;
       }
@@ -294,7 +294,7 @@ private:
 
     // Prepare the queue before opening so it is ready for the first values.
     if (parameters_.observe_input_values && !make_values_queue()) {
-      report_failure("IOHIDQueueCreate", kIOReturnNoResources);
+      report_failure({error_source::create_input_queue, kIOReturnNoResources});
       return;
     }
 
@@ -307,7 +307,7 @@ private:
     if ((start.options & kIOHIDOptionsTypeSeizeDevice) && !watch_dispatcher()) {
       pause_values_queue();
       release_values_queue();
-      report_failure("CFRunLoopTimerCreateWithHandler", kIOReturnNoResources);
+      report_failure({error_source::dispatcher_watch_timer, kIOReturnNoResources});
       return;
     }
     if (!is_current_request()) {
@@ -333,11 +333,11 @@ private:
         handle_removal(false);
       } else if (start.retry_interval == std::chrono::milliseconds::zero() ||
                  is_permanent_open_error(result)) {
-        report_failure("IOHIDDeviceOpen", result);
+        report_failure({error_source::open_device, result});
       } else if (is_current_request()) {
         if (start.last_error != result) {
           start.last_error = result;
-          publish_error("IOHIDDeviceOpen", result);
+          publish_error({error_source::open_device, result});
         }
         schedule_retry(start.retry_interval);
       }
@@ -350,7 +350,7 @@ private:
       try {
         parameters_.input_report_filter_started();
       } catch (...) {
-        publish_error("input_report_filter_started", kIOReturnError);
+        publish_error({error_source::input_report_filter_started, kIOReturnError});
       }
     }
     if (!notifications_->post([event = started_event{*connection_}](delivery& output) {
@@ -390,8 +390,9 @@ private:
         allowed = stop->can_close();
       } catch (...) {
         if (is_current_request()) {
-          if (publish_error("can_close", kIOReturnError)) {
-            finish_pending({request_status::failed, connection_, kIOReturnError});
+          const error_event error{error_source::can_close, kIOReturnError};
+          if (publish_error(error)) {
+            finish_pending({request_status::failed, connection_, error});
           } else {
             schedule_release_after_delivery_failure();
           }
@@ -452,7 +453,7 @@ private:
     ++automatic_release_->attempts;
     if (close_connection(reason)) {
       if (reason == stop_reason::input_overrun && pending_) {
-        finish_pending({request_status::failed, {}, kIOReturnOverrun});
+        finish_pending({request_status::failed, {}, error_event{error_source::input_overrun, kIOReturnOverrun}});
       } else {
         cancel_pending();
       }
@@ -481,7 +482,7 @@ private:
         IOHIDQueueStart(*values_queue_);
         drain_values();
       }
-      report_failure("IOHIDDeviceClose", result);
+      report_failure({error_source::close_device, result});
       return false;
     }
 
@@ -548,16 +549,16 @@ private:
     }
   }
 
-  void report_failure(const char* operation, iokit_return error) {
-    publish_error(operation, error);
+  void report_failure(error_event error) {
+    publish_error(error);
     if (pending_) {
       finish_pending({request_status::failed, connection_, error});
     }
   }
 
-  bool publish_error(const char* operation, iokit_return error) {
-    return notifications_->post([operation, error](delivery& output) {
-      output.error_occurred(operation, error);
+  bool publish_error(error_event error) {
+    return notifications_->post([error](delivery& output) {
+      output.error_occurred(error);
     });
   }
 
@@ -580,6 +581,7 @@ private:
                                            uint8_t* report,
                                            CFIndex length);
   void handle_report(uint32_t id, std::span<const uint8_t> report);
+  void post_report_error(error_event error);
 
   not_null_shared_ptr_t<cf::run_loop_thread> run_loop_thread_;
   iokit_hid_device device_;

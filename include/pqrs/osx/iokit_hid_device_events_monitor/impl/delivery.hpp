@@ -101,8 +101,8 @@ struct iokit_hid_device_events_monitor::delivery final : dispatcher::extra::disp
     deliver(report_notification{{event}});
   }
 
-  void error_occurred(const std::string& operation, iokit_return error) {
-    deliver(error_notification{{operation, error}});
+  void error_occurred(const error_event& event) {
+    deliver(error_notification{{event}});
   }
 
   std::atomic<bool> active{true};
@@ -126,7 +126,7 @@ private:
   using removed_notification = handler_notification<&handlers::device_removed>;
   using values_notification = handler_notification<&handlers::input_values_arrived, input_values>;
   using report_notification = handler_notification<&handlers::input_report_arrived, input_report>;
-  using error_notification = handler_notification<&handlers::error_occurred, std::string, iokit_return>;
+  using error_notification = handler_notification<&handlers::error_occurred, error_event>;
   using notification = std::variant<started_notification, stopped_notification, removed_notification,
                                     values_notification, report_notification, error_notification>;
 

@@ -126,11 +126,11 @@ int main() {
           } },
         .input_report_arrived = [](const auto& input) { std::cout << "input_report:"
                                                                   << input.report_id
-                                                                  << " (" << input.report.size() << " bytes)"
+                                                                  << " (" << input.report->size() << " bytes)"
                                                                   << " time_stamp:" << input.time_stamp
                                                                   << " seized:" << input.source.seized()
                                                                   << std::endl; },
-        .error_occurred = [](auto&& message, auto&& iokit_return) { std::cerr << "error_occurred " << message << " " << iokit_return << std::endl; },
+        .error_occurred = [](const auto& error) { std::cerr << "error_occurred " << error.message() << " " << error.code << std::endl; },
     });
     monitors.insert_or_assign(registry_entry_id, monitored_device{m, std::move(subscription)});
 
@@ -181,7 +181,7 @@ int main() {
   }
   for (auto& [registry_entry_id, shutdown] : shutdowns) {
     if (auto result = shutdown.get(); result.error) {
-      std::cerr << "shutdown " << registry_entry_id << " " << *result.error << std::endl;
+      std::cerr << "shutdown " << registry_entry_id << " " << result.error->message() << " " << result.error->code << std::endl;
       shutdowns_succeeded = false;
     }
   }

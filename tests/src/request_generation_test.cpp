@@ -48,8 +48,7 @@ struct fake_iokit final {
     }
   }
 
-  void report(uint32_t id, IOReturn result = kIOReturnSuccess) const {
-    uint8_t byte = 42;
+  void report(uint32_t id, IOReturn result = kIOReturnSuccess, uint8_t byte = 42) const {
     if (report_callback) {
       report_callback(report_context, result, nullptr, kIOHIDReportTypeInput, id, &byte, 1);
     }
@@ -186,9 +185,11 @@ IOHIDValueRef fake_queue_next(IOHIDQueueRef, CFTimeInterval) {
 namespace {
 using monitor = pqrs::osx::iokit_hid_device_events_monitor;
 using status = monitor::request_status;
+using error_source = monitor::error_source;
 using submission = monitor::submission_status;
 
 static_assert(std::is_const_v<std::remove_reference_t<decltype(*std::declval<monitor::input_values>().values)>>);
+static_assert(std::is_const_v<std::remove_reference_t<decltype(*std::declval<monitor::input_report>().report)>>);
 
 void require_accepted(submission result) {
   if (result != submission::accepted) {
@@ -478,11 +479,13 @@ int main() {
   "close failure preserves the connection and resumes queue delivery until a later successful stop"_test = [] {
     fixture f;
     notification<size_t> values;
+    notification<monitor::error_event> close_error;
     std::vector<monitor::stopped_event> transitions;
     auto m = f.make_monitor({.observe_input_values = true});
     auto subscription = m->connect({
         .stopped = [&](const auto& event) { transitions.push_back(event); },
         .input_values_arrived = [callback = values.callback()](const auto& event) { callback(event.values->size()); },
+        .error_occurred = close_error.callback(),
     });
     auto initial = start(*m, kIOHIDOptionsTypeSeizeDevice);
 
@@ -490,7 +493,11 @@ int main() {
     f.run_loop->enqueue(^{ backend->values_remaining = 1; });
     auto failed = stop(*m);
     expect(failed.status == status::failed);
-    expect(failed.error && failed.error->get() == kIOReturnError);
+    const auto reported_error = close_error.get();
+    expect(reported_error.source == error_source::close_device);
+    expect(reported_error.code.get() == kIOReturnError);
+    expect(failed.error && failed.error->source == reported_error.source &&
+           failed.error->code == reported_error.code);
     expect(failed.device_connection && initial.device_connection &&
            failed.device_connection->id == initial.device_connection->id);
     expect(m->seized());
@@ -521,7 +528,7 @@ int main() {
     f.iokit.close_result = kIOReturnError;
     auto failed = start(*m);
     expect(failed.status == status::failed);
-    expect(failed.error && failed.error->get() == kIOReturnError);
+    expect(failed.error && failed.error->code.get() == kIOReturnError);
     expect(failed.device_connection && initial.device_connection &&
            failed.device_connection->id == initial.device_connection->id);
     expect(m->seized());
@@ -547,7 +554,7 @@ int main() {
 
     auto failed = start(*m, kIOHIDOptionsTypeSeizeDevice, 100ms);
     expect(failed.status == status::failed);
-    expect(failed.error && failed.error->get() == kIOReturnNoResources);
+    expect(failed.error && failed.error->code.get() == kIOReturnNoResources);
     expect(f.iokit.opens == 0);
     expect(transitions == 0);
     expect(!m->seized());
@@ -630,16 +637,16 @@ int main() {
   "a retrying start completes on removal and has no later retry"_test = [] {
     fixture f;
     notification<monitor::request_result> starting;
-    notification<pqrs::osx::iokit_return> open_error;
+    notification<monitor::error_event> open_error;
     auto m = f.make_monitor();
     auto subscription = m->connect({
-        .error_occurred = [callback = open_error.callback()](const auto&, auto error) {
-          callback(error);
-        },
+        .error_occurred = open_error.callback(),
     });
     f.iokit.open_result = kIOReturnExclusiveAccess;
     require_accepted(m->async_start(kIOHIDOptionsTypeNone, 200ms, starting.callback()));
-    expect(open_error.get().get() == kIOReturnExclusiveAccess);
+    auto error = open_error.get();
+    expect(error.source == error_source::open_device);
+    expect(error.code.get() == kIOReturnExclusiveAccess);
 
     f.run_loop->enqueue(^{ backend->remove(); });
     expect(starting.get().status == status::device_removed);
@@ -657,8 +664,8 @@ int main() {
     auto subscription = m->connect({
         .stopped = stopped.callback(),
         .input_report_arrived = [&](const auto&) { ++delivered; },
-        .error_occurred = [&](const auto&, auto error) {
-          if (error.get() == kIOReturnOverrun) {
+        .error_occurred = [&](const auto& error) {
+          if (error.source == error_source::input_overrun && error.code.get() == kIOReturnOverrun) {
             ++overruns;
           } },
     });
@@ -697,7 +704,7 @@ int main() {
 
     const auto result = start(*m, kIOHIDOptionsTypeSeizeDevice);
     expect(result.status == status::failed);
-    expect(result.error && result.error->get() == kIOReturnMessageTooLarge);
+    expect(result.error && result.error->code.get() == kIOReturnMessageTooLarge);
     expect(f.iokit.opens == 0);
     expect(f.iokit.queue_creates == 0);
     expect(f.iokit.native_report_buffer == nullptr);
@@ -877,19 +884,66 @@ int main() {
     expect(!m->seized());
   };
 
+  "reports outlive delivery and a throwing filter emits a typed error"_test = [] {
+    fixture f;
+    notification<monitor::error_event> error;
+    notification<monitor::input_report> first;
+    notification<monitor::input_report> second;
+    auto m = f.make_monitor({
+        .observe_input_values = false,
+        .observe_input_reports = true,
+        .input_report_filter = [](auto id, auto) {
+          if (id == 1) {
+            throw std::runtime_error("filter failure");
+          }
+          return id != 2;
+        },
+    });
+    auto subscription = m->connect({
+        .input_report_arrived = [on_first = first.callback(), on_second = second.callback()](const auto& report) {
+          if (report.report_id == 3) {
+            on_first(report);
+          } else {
+            on_second(report);
+          }
+        },
+        .error_occurred = error.callback(),
+    });
+    expect(start(*m).status == status::started);
+    f.run_loop->enqueue(^{
+      backend->report(1);
+      backend->report(2);
+      backend->report(3, kIOReturnSuccess, 43);
+      backend->report(4, kIOReturnSuccess, 44);
+    });
+    const auto reported_error = error.get();
+    expect(reported_error.source == error_source::input_report_filter);
+    expect(reported_error.code.get() == kIOReturnError);
+    const auto first_report = first.get();
+    const auto second_report = second.get();
+    expect(shutdown(*m).status == status::stopped);
+    subscription.reset();
+    m.reset();
+
+    expect(eq(first_report.report_id, 3u));
+    expect(eq(second_report.report_id, 4u));
+    expect(*first_report.report == std::vector<uint8_t>{43});
+    expect(*second_report.report == std::vector<uint8_t>{44});
+  };
+
   "an undeliverable IOKit report error releases a seized connection"_test = [] {
     fixture f;
-    notification<pqrs::osx::iokit_return> received_error;
+    notification<monitor::error_event> received_error;
     auto m = f.make_monitor({.observe_input_values = false, .observe_input_reports = true});
     auto subscription = m->connect({
-        .error_occurred = [callback = received_error.callback()](const auto&, auto error) {
-          callback(error);
-        },
+        .error_occurred = received_error.callback(),
     });
     expect(start(*m, kIOHIDOptionsTypeSeizeDevice).status == status::started);
 
     f.run_loop->enqueue(^{ backend->report(1, kIOReturnIOError); });
-    expect(received_error.get().get() == kIOReturnIOError);
+    auto error = received_error.get();
+    expect(error.source == error_source::input_report_callback);
+    expect(error.code.get() == kIOReturnIOError);
     expect(m->seized());
     f.dispatcher->terminate();
 
@@ -1036,7 +1090,7 @@ int main() {
 
     auto result = start(*m, kIOHIDOptionsTypeSeizeDevice);
     expect(result.status == status::failed);
-    expect(result.error && result.error->get() == kIOReturnExclusiveAccess);
+    expect(result.error && result.error->code.get() == kIOReturnExclusiveAccess);
     expect(f.iokit.closes == 1);
     expect(f.iokit.last_close_options == kIOHIDOptionsTypeSeizeDevice);
     expect(!f.iokit.native_open.load());
@@ -1056,7 +1110,7 @@ int main() {
 
     auto result = start(*m);
     expect(result.status == status::failed);
-    expect(result.error && result.error->get() == kIOReturnError);
+    expect(result.error && result.error->code.get() == kIOReturnError);
     expect(f.iokit.native_open.load());
     expect(f.iokit.closes == 1);
 
@@ -1075,7 +1129,7 @@ int main() {
     std::atomic<int> errors{0};
     auto m = f.make_monitor();
     auto subscription = m->connect({
-        .error_occurred = [&](const auto&, auto) {
+        .error_occurred = [&](const auto&) {
           ++errors;
           f.iokit.open_result = kIOReturnSuccess;
         },
@@ -1095,13 +1149,13 @@ int main() {
     f.iokit.open_result = kIOReturnExclusiveAccess;
     auto failure = start(*m);
     expect(failure.status == status::failed);
-    expect(failure.error && failure.error->get() == kIOReturnExclusiveAccess);
+    expect(failure.error && failure.error->code.get() == kIOReturnExclusiveAccess);
     expect(f.iokit.opens == 1);
 
     f.iokit.open_result = kIOReturnNotPermitted;
     auto permanent = start(*m, kIOHIDOptionsTypeNone, 10ms);
     expect(permanent.status == status::failed);
-    expect(permanent.error && permanent.error->get() == kIOReturnNotPermitted);
+    expect(permanent.error && permanent.error->code.get() == kIOReturnNotPermitted);
     expect(f.iokit.opens == 2);
   };
 

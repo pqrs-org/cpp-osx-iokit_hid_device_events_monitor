@@ -118,7 +118,7 @@ inline void iokit_hid_device_events_monitor::run_loop_state::drain_values() {
 }
 
 inline void iokit_hid_device_events_monitor::run_loop_state::note_input_overrun() {
-  publish_error("HID input delivery backlog exceeded", kIOReturnOverrun);
+  publish_error({error_source::input_overrun, kIOReturnOverrun});
   schedule_automatic_release(stop_reason::input_overrun);
 }
 
@@ -195,11 +195,7 @@ inline void iokit_hid_device_events_monitor::run_loop_state::static_input_report
     return;
   }
   if (result != kIOReturnSuccess) {
-    if (self->can_queue_input()) {
-      self->post_input([result](delivery& output) {
-        output.error_occurred("input report callback", result);
-      });
-    }
+    self->post_report_error({error_source::input_report_callback, result});
   } else if (type == kIOHIDReportTypeInput && report && length >= 0 &&
              static_cast<size_t>(length) <= self->report_buffer_.size()) {
     self->handle_report(report_id, {report, static_cast<size_t>(length)});
@@ -214,6 +210,7 @@ inline void iokit_hid_device_events_monitor::run_loop_state::handle_report(uint3
         return;
       }
     } catch (...) {
+      post_report_error({error_source::input_report_filter, kIOReturnError});
       return;
     }
   }
@@ -221,10 +218,18 @@ inline void iokit_hid_device_events_monitor::run_loop_state::handle_report(uint3
   if (!can_queue_input(report.size())) {
     return;
   }
-  auto bytes = std::vector<uint8_t>(report.begin(), report.end());
-  post_input([id, bytes = std::move(bytes), time_stamp, source = *connection_](delivery& output) {
-    output.input_report_arrived({id, bytes, time_stamp, source});
+  auto bytes = std::make_shared<const std::vector<uint8_t>>(report.begin(), report.end());
+  post_input([event = input_report{id, std::move(bytes), time_stamp, *connection_}](delivery& output) {
+    output.input_report_arrived(event);
   },
              report.size());
+}
+
+inline void iokit_hid_device_events_monitor::run_loop_state::post_report_error(error_event error) {
+  if (can_queue_input()) {
+    post_input([error](delivery& output) {
+      output.error_occurred(error);
+    });
+  }
 }
 } // namespace pqrs::osx

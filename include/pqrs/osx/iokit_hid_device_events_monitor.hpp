@@ -19,7 +19,7 @@
 #include <pqrs/osx/iokit_return.hpp>
 #include <pqrs/signal_slot/scoped_connection.hpp>
 #include <span>
-#include <string>
+#include <string_view>
 #include <vector>
 
 namespace pqrs::osx {
@@ -64,12 +64,65 @@ public:
     failed,
   };
 
+  enum class error_source {
+    invalid_retry_interval,
+    open_retry_timer,
+    dispatcher_watch_timer,
+    report_size_limit,
+    can_open,
+    create_input_queue,
+    open_device,
+    input_report_filter_started,
+    input_report_filter,
+    can_close,
+    close_device,
+    input_overrun,
+    input_report_callback,
+  };
+
+  struct error_event final {
+    error_source source;
+    iokit_return code;
+
+    [[nodiscard]] std::string_view message() const noexcept {
+      switch (source) {
+        case error_source::invalid_retry_interval:
+          return "Invalid HID open retry interval";
+        case error_source::open_retry_timer:
+          return "Create HID open retry timer";
+        case error_source::dispatcher_watch_timer:
+          return "Create HID dispatcher watch timer";
+        case error_source::report_size_limit:
+          return "HID maximum input report size exceeds the monitor limit";
+        case error_source::can_open:
+          return "can_open";
+        case error_source::create_input_queue:
+          return "IOHIDQueueCreate";
+        case error_source::open_device:
+          return "IOHIDDeviceOpen";
+        case error_source::input_report_filter_started:
+          return "input_report_filter_started";
+        case error_source::input_report_filter:
+          return "input_report_filter";
+        case error_source::can_close:
+          return "can_close";
+        case error_source::close_device:
+          return "IOHIDDeviceClose";
+        case error_source::input_overrun:
+          return "HID input delivery backlog exceeded";
+        case error_source::input_report_callback:
+          return "input report callback";
+      }
+      return "Unknown HID monitor error";
+    }
+  };
+
   struct request_result final {
     request_status status;
     // The published connection involved in the operation or still open
     // after a failure. Cleaning up an unpublished IOKit open has no ID.
     std::optional<connection> device_connection{};
-    std::optional<iokit_return> error{};
+    std::optional<error_event> error{};
   };
 
   // An IOKit call already in progress can finish before a newer request
@@ -89,8 +142,7 @@ public:
 
   struct input_report final {
     uint32_t report_id;
-    // The bytes are valid only for the duration of the handler invocation.
-    std::span<const uint8_t> report;
+    not_null_shared_ptr_t<const std::vector<uint8_t>> report;
     chrono::absolute_time_point time_stamp;
     connection source;
   };
@@ -129,7 +181,7 @@ public:
     // Input delivery is bounded. On overrun the run loop attempts to close.
     std::function<void(const input_values&)> input_values_arrived{};
     std::function<void(const input_report&)> input_report_arrived{};
-    std::function<void(const std::string&, iokit_return)> error_occurred{};
+    std::function<void(const error_event&)> error_occurred{};
   };
 
   // The dispatcher invokes handlers. State notifications precede their
