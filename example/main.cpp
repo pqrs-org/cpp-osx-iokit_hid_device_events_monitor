@@ -134,8 +134,9 @@ int main() {
     });
     monitors.insert_or_assign(registry_entry_id, monitored_device{m, std::move(subscription)});
 
-    m->async_start(kIOHIDOptionsTypeNone,
-                   std::chrono::milliseconds(3000));
+    if (m->async_start(kIOHIDOptionsTypeNone, std::chrono::milliseconds(3000)) != monitor::submission_status::accepted) {
+      std::cerr << "Failed to submit the start request for " << registry_entry_id << std::endl;
+    }
   };
 
   auto manager_subscription = hid_manager->connect({
@@ -164,23 +165,34 @@ int main() {
   manager_subscription.reset();
   hid_manager = nullptr;
 
-  if (stop_requested) {
-    std::vector<std::future<void>> shutdowns;
-    for (const auto& [registry_entry_id, entry] : monitors) {
-      auto done = std::make_shared<std::promise<void>>();
-      shutdowns.push_back(done->get_future());
-      entry.monitor_instance->async_shutdown([done, registry_entry_id](const monitor::request_result& result) {
-        if (result.error) {
-          std::cerr << "shutdown " << registry_entry_id << " " << *result.error << std::endl;
-        }
-        done->set_value();
-      });
+  bool shutdowns_succeeded = stop_requested;
+  std::vector<std::pair<pqrs::osx::iokit_registry_entry_id::value_t, std::future<monitor::request_result>>> shutdowns;
+  for (const auto& [registry_entry_id, entry] : monitors) {
+    auto done = std::make_shared<std::promise<monitor::request_result>>();
+    const auto result = entry.monitor_instance->async_shutdown([done](const auto& result) {
+      done->set_value(result);
+    });
+    if (result == monitor::submission_status::accepted) {
+      shutdowns.emplace_back(registry_entry_id, done->get_future());
+    } else {
+      std::cerr << "Cannot wait for shutdown completion for " << registry_entry_id << std::endl;
+      shutdowns_succeeded = false;
     }
-    for (auto& shutdown : shutdowns) {
-      shutdown.get();
+  }
+  for (auto& [registry_entry_id, shutdown] : shutdowns) {
+    if (auto result = shutdown.get(); result.error) {
+      std::cerr << "shutdown " << registry_entry_id << " " << *result.error << std::endl;
+      shutdowns_succeeded = false;
     }
   }
   monitors.clear();
+
+  if (!shutdowns_succeeded) {
+    // Let cleanup-only requests and monitor destruction reach the device run loop.
+    auto drained = pqrs::make_thread_wait();
+    run_loop_thread->enqueue(^{ drained->notify(); });
+    drained->wait_notice();
+  }
 
   run_loop_thread->terminate();
   run_loop_thread = nullptr;
@@ -190,5 +202,5 @@ int main() {
 
   std::cout << "finished" << std::endl;
 
-  return stop_requested ? 0 : 1;
+  return shutdowns_succeeded ? 0 : 1;
 }

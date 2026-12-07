@@ -67,9 +67,9 @@ int main() {
         });
     expect(!monitor->seized());
 
-    monitor->async_start(kIOHIDOptionsTypeNone,
-                         std::chrono::milliseconds(3000));
-    monitor->async_stop();
+    using submission = pqrs::osx::iokit_hid_device_events_monitor::submission_status;
+    expect(monitor->async_start(kIOHIDOptionsTypeNone, std::chrono::milliseconds(3000)) == submission::accepted);
+    expect(monitor->async_stop() == submission::accepted);
     expect(!monitor->seized());
 
     monitor = nullptr;

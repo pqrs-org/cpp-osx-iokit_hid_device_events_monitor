@@ -72,13 +72,18 @@ public:
     std::optional<iokit_return> error{};
   };
 
-  // A newer request supersedes older pending work. An IOKit call already in
-  // progress can finish before the newer request takes effect. Delivery
-  // requires a dispatcher that can still accept work.
+  // An IOKit call already in progress can finish before a newer request
+  // takes effect. Start and stop requests can be superseded.
   using completion_handler = std::function<void(const request_result&)>;
 
+  enum class submission_status {
+    accepted,     // Keep both workers and the monitor alive through completion.
+    cleanup_only, // Native cleanup can proceed, but no completion will be delivered.
+    shutdown,     // A shutdown was already requested. This request was not queued.
+  };
+
   struct input_values final {
-    not_null_shared_ptr_t<std::vector<cf::cf_ptr<IOHIDValueRef>>> values;
+    not_null_shared_ptr_t<const std::vector<cf::cf_ptr<IOHIDValueRef>>> values;
     connection source;
   };
 
@@ -157,13 +162,13 @@ public:
   // Zero means a single attempt. A positive interval retries retryable open
   // errors and can_open deferrals until a newer request or device removal.
   // A negative interval fails with kIOReturnBadArgument.
-  void async_start(IOOptionBits options,
-                   std::chrono::milliseconds retry_interval,
-                   completion_handler completion = {});
+  [[nodiscard]] submission_status async_start(IOOptionBits options,
+                                              std::chrono::milliseconds retry_interval,
+                                              completion_handler completion = {});
 
   // An idle stop completes with already_stopped. A close failure preserves
   // the monitor's connection state so the caller can try again.
-  void async_stop(completion_handler completion = {});
+  [[nodiscard]] submission_status async_stop(completion_handler completion = {});
 
   // A seized connection stays open until delivery through the first input
   // fence completes and can_close succeeds. New deliveries reevaluate the
@@ -172,16 +177,16 @@ public:
   // waiting for input delivery or the guard.
   // The guard runs on the device run loop and follows the same restrictions
   // as the callbacks in parameters.
-  void async_stop_when(std::function<bool()> can_close,
-                       completion_handler completion = {});
+  [[nodiscard]] submission_status async_stop_when(std::function<bool()> can_close,
+                                                  completion_handler completion = {});
 
   void async_reevaluate_stop();
 
-  // Supersede pending work, then close and unregister the device. Completion
-  // reports close errors so the caller can retry before releasing the monitor.
-  // Wait for successful shutdown before terminating the worker threads if
-  // cleanup must be confirmed.
-  void async_shutdown(completion_handler completion = {});
+  // Supersede pending work, then close and unregister the device. Once queued,
+  // shutdown rejects new start and stop requests. A shutdown can be retried
+  // after a close error. Wait for successful shutdown before terminating
+  // the workers if cleanup must be confirmed.
+  [[nodiscard]] submission_status async_shutdown(completion_handler completion = {});
 
   // A snapshot of the current mode. Use the connection in an event when
   // interpreting an asynchronously delivered notification. While seized,

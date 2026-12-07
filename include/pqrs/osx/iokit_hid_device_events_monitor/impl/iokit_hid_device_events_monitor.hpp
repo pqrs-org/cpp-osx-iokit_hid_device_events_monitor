@@ -41,27 +41,27 @@ inline signal_slot::scoped_connection iokit_hid_device_events_monitor::connect(h
   return state->connect(callbacks);
 }
 
-inline void iokit_hid_device_events_monitor::async_start(IOOptionBits options,
-                                                         std::chrono::milliseconds retry_interval,
-                                                         completion_handler completion) {
-  run_loop_state_->submit(start_request{options, retry_interval}, std::move(completion));
+inline iokit_hid_device_events_monitor::submission_status iokit_hid_device_events_monitor::async_start(IOOptionBits options,
+                                                                                                       std::chrono::milliseconds retry_interval,
+                                                                                                       completion_handler completion) {
+  return run_loop_state_->submit(start_request{options, retry_interval}, std::move(completion));
 }
 
-inline void iokit_hid_device_events_monitor::async_stop(completion_handler completion) {
-  run_loop_state_->submit(stop_request{}, std::move(completion));
+inline iokit_hid_device_events_monitor::submission_status iokit_hid_device_events_monitor::async_stop(completion_handler completion) {
+  return run_loop_state_->submit(stop_request{}, std::move(completion));
 }
 
-inline void iokit_hid_device_events_monitor::async_stop_when(std::function<bool()> can_close,
-                                                             completion_handler completion) {
-  run_loop_state_->submit(stop_request{std::move(can_close)}, std::move(completion));
+inline iokit_hid_device_events_monitor::submission_status iokit_hid_device_events_monitor::async_stop_when(std::function<bool()> can_close,
+                                                                                                           completion_handler completion) {
+  return run_loop_state_->submit(stop_request{std::move(can_close)}, std::move(completion));
 }
 
 inline void iokit_hid_device_events_monitor::async_reevaluate_stop() {
   run_loop_state_->reevaluate_stop();
 }
 
-inline void iokit_hid_device_events_monitor::async_shutdown(completion_handler completion) {
-  run_loop_state_->submit(stop_request{.shutdown = true}, std::move(completion));
+inline iokit_hid_device_events_monitor::submission_status iokit_hid_device_events_monitor::async_shutdown(completion_handler completion) {
+  return run_loop_state_->submit(stop_request{.shutdown = true}, std::move(completion));
 }
 
 inline bool iokit_hid_device_events_monitor::seized() const noexcept {

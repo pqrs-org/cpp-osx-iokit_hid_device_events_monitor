@@ -74,15 +74,34 @@ public:
     });
   }
 
-  void submit(operation action, completion_handler completion) {
-    auto submitted = std::make_shared<request>(request{std::move(action), std::move(completion)});
+  submission_status submit(operation action, completion_handler completion) {
+    const auto can_deliver = notifications_->can_deliver();
+    auto submitted = std::make_shared<request>(request{std::move(action), {}});
+    if (can_deliver) {
+      submitted->completion.swap(completion);
+    }
     auto self = shared_from_this();
 
+    const auto stop = std::get_if<stop_request>(&submitted->action);
+    const auto shutdown = stop && stop->shutdown;
     std::lock_guard lock(submit_mutex_);
-    submitted->generation = ++latest_generation_;
+    if (shutdown_requested_ && !shutdown) {
+      return submission_status::shutdown;
+    }
+
+    // Additional shutdown requests use the same generation so they cannot
+    // supersede an earlier close. If that close fails, the next request retries.
+    if (shutdown_requested_) {
+      submitted->generation = latest_generation_;
+    } else {
+      submitted->generation = ++latest_generation_;
+      shutdown_requested_ = shutdown;
+    }
     run_loop_thread_->enqueue(^{
       self->accept(std::move(*submitted));
     });
+
+    return can_deliver ? submission_status::accepted : submission_status::cleanup_only;
   }
 
   void reevaluate_stop() {
@@ -572,6 +591,7 @@ private:
   // Serialize enqueueing with generation assignment. An in-flight guard can
   // detect newer requests without waiting for their run-loop blocks.
   std::mutex submit_mutex_;
+  bool shutdown_requested_{false};
   std::atomic<uint64_t> latest_generation_{0};
   std::atomic<uint64_t> completed_input_sequence_{0};
   std::atomic<size_t> pending_input_bytes_{0};

@@ -8,6 +8,8 @@
 #include <future>
 #include <stdexcept>
 #include <string_view>
+#include <type_traits>
+#include <utility>
 
 namespace {
 using namespace std::chrono_literals;
@@ -184,6 +186,15 @@ IOHIDValueRef fake_queue_next(IOHIDQueueRef, CFTimeInterval) {
 namespace {
 using monitor = pqrs::osx::iokit_hid_device_events_monitor;
 using status = monitor::request_status;
+using submission = monitor::submission_status;
+
+static_assert(std::is_const_v<std::remove_reference_t<decltype(*std::declval<monitor::input_values>().values)>>);
+
+void require_accepted(submission result) {
+  if (result != submission::accepted) {
+    throw std::runtime_error("request does not have an asynchronous completion");
+  }
+}
 
 template <typename T>
 T wait(std::future<T> future) {
@@ -257,19 +268,19 @@ public:
 monitor::request_result start(monitor& m, IOOptionBits options = kIOHIDOptionsTypeNone,
                               std::chrono::milliseconds interval = 0ms) {
   notification<monitor::request_result> result;
-  m.async_start(options, interval, result.callback());
+  require_accepted(m.async_start(options, interval, result.callback()));
   return result.get();
 }
 
 monitor::request_result stop(monitor& m) {
   notification<monitor::request_result> result;
-  m.async_stop(result.callback());
+  require_accepted(m.async_stop(result.callback()));
   return result.get();
 }
 
 monitor::request_result shutdown(monitor& m) {
   notification<monitor::request_result> result;
-  m.async_shutdown(result.callback());
+  require_accepted(m.async_shutdown(result.callback()));
   return result.get();
 }
 } // namespace
@@ -319,7 +330,7 @@ int main() {
     monitor* active = nullptr;
     auto m = f.make_monitor({.observe_input_values = false,
                              .can_open = [&](IOOptionBits) {
-                               active->async_stop(stopped.callback());
+                               require_accepted(active->async_stop(stopped.callback()));
                                return true;
                              }});
     active = m.get();
@@ -336,11 +347,11 @@ int main() {
     auto m = f.make_monitor();
     expect(start(*m, kIOHIDOptionsTypeSeizeDevice).status == status::started);
 
-    m->async_stop_when([&] {
-      m->async_start(kIOHIDOptionsTypeSeizeDevice, 0ms, restarting.callback());
+    require_accepted(m->async_stop_when([&] {
+      require_accepted(m->async_start(kIOHIDOptionsTypeSeizeDevice, 0ms, restarting.callback()));
       return true;
     },
-                       stopping.callback());
+                                        stopping.callback()));
 
     expect(stopping.get().status == status::superseded);
     expect(restarting.get().status == status::already_started);
@@ -392,13 +403,13 @@ int main() {
 
     f.run_loop->enqueue(^{ backend->report(1); });
     wait(first_entered->get_future());
-    m->async_stop_when([&] {
+    require_accepted(m->async_stop_when([&] {
       if (++checks == 1) {
         first_check->set_value();
       }
       return can_close.load();
     },
-                       stopped.callback());
+                                        stopped.callback()));
     f.sync_run_loop();
     expect(checks == 0);
     expect(f.iokit.closes == 0);
@@ -433,9 +444,9 @@ int main() {
     });
 
     f.run_loop->enqueue(^{ release->wait_for(5s); });
-    m->async_start(kIOHIDOptionsTypeNone, 100ms, started.callback());
-    m->async_stop(first.callback());
-    m->async_stop(second.callback());
+    require_accepted(m->async_start(kIOHIDOptionsTypeNone, 100ms, started.callback()));
+    require_accepted(m->async_stop(first.callback()));
+    require_accepted(m->async_stop(second.callback()));
     gate->set_value();
 
     expect(started.get().status == status::superseded);
@@ -455,9 +466,9 @@ int main() {
     auto subscription = m->connect({
         .stopped = [&](const auto&) { signaled = true; },
     });
-    m->async_stop_when([] { return false; }, [&](const auto& result) {
+    require_accepted(m->async_stop_when([] { return false; }, [&](const auto& result) {
       on_dispatcher = m->dispatcher_thread();
-      stopped.callback()(result); });
+      stopped.callback()(result); }));
 
     expect(stopped.get().status == status::already_stopped);
     expect(on_dispatcher.load());
@@ -556,7 +567,6 @@ int main() {
     auto subscription = m->connect({
         .input_values_arrived = [&](const auto& input) {
           delivered += input.values->size();
-          input.values->clear();
           if (delivered >= 2049) {
             all_values->set_value(delivered);
           }
@@ -608,7 +618,7 @@ int main() {
     });
     expect(start(*m, kIOHIDOptionsTypeSeizeDevice).status == status::started);
 
-    m->async_stop_when([] { return false; }, stopped.callback());
+    require_accepted(m->async_stop_when([] { return false; }, stopped.callback()));
     f.run_loop->enqueue(^{ backend->remove(); });
     expect(stopped.get().status == status::device_removed);
     expect(stop_reasons == std::vector{monitor::stop_reason::device_removal});
@@ -628,7 +638,7 @@ int main() {
         },
     });
     f.iokit.open_result = kIOReturnExclusiveAccess;
-    m->async_start(kIOHIDOptionsTypeNone, 200ms, starting.callback());
+    require_accepted(m->async_start(kIOHIDOptionsTypeNone, 200ms, starting.callback()));
     expect(open_error.get().get() == kIOReturnExclusiveAccess);
 
     f.run_loop->enqueue(^{ backend->remove(); });
@@ -788,7 +798,7 @@ int main() {
     auto m = f.make_monitor({.observe_input_values = true});
     f.dispatcher->terminate();
 
-    m->async_start(kIOHIDOptionsTypeSeizeDevice, 0ms);
+    expect(m->async_start(kIOHIDOptionsTypeSeizeDevice, 0ms) == submission::cleanup_only);
     f.sync_run_loop();
     expect(f.iokit.opens == 0);
     expect(f.iokit.queue_creates == 0);
@@ -801,7 +811,7 @@ int main() {
     f.iokit.open_result = kIOReturnBusy;
     f.iokit.on_open = [&] { f.dispatcher->terminate(); };
 
-    m->async_start(kIOHIDOptionsTypeSeizeDevice, 10ms);
+    require_accepted(m->async_start(kIOHIDOptionsTypeSeizeDevice, 10ms));
     f.wait_for_timer(50ms);
     expect(f.iokit.opens == 1);
     expect(!m->seized());
@@ -812,7 +822,7 @@ int main() {
     auto m = f.make_monitor({.observe_input_values = true});
     f.iokit.on_open = [&] { f.dispatcher->terminate(); };
 
-    m->async_start(kIOHIDOptionsTypeSeizeDevice, 0ms);
+    require_accepted(m->async_start(kIOHIDOptionsTypeSeizeDevice, 0ms));
     f.sync_run_loop();
     expect(f.iokit.opens == 1);
     expect(f.iokit.closes == 1);
@@ -859,7 +869,7 @@ int main() {
     expect(start(*m, kIOHIDOptionsTypeSeizeDevice).status == status::started);
     f.dispatcher->terminate();
 
-    m->async_start(kIOHIDOptionsTypeSeizeDevice, 0ms);
+    expect(m->async_start(kIOHIDOptionsTypeSeizeDevice, 0ms) == submission::cleanup_only);
     f.sync_run_loop();
     f.sync_run_loop();
     expect(f.iokit.opens == 1);
@@ -897,10 +907,10 @@ int main() {
     expect(start(*m, kIOHIDOptionsTypeSeizeDevice).status == status::started);
     f.dispatcher->terminate();
 
-    m->async_stop_when([&] {
+    expect(m->async_stop_when([&] {
       ++checks;
       return false;
-    });
+    }) == submission::cleanup_only);
     f.sync_run_loop();
     expect(checks == 0);
     expect(f.iokit.closes == 1);
@@ -926,10 +936,10 @@ int main() {
     auto m = f.make_monitor();
     expect(start(*m, kIOHIDOptionsTypeSeizeDevice).status == status::started);
 
-    m->async_stop_when([&] {
+    require_accepted(m->async_stop_when([&] {
       f.dispatcher->terminate();
       return false;
-    });
+    }));
     f.sync_run_loop();
     expect(f.iokit.closes == 1);
     expect(!m->seized());
@@ -940,10 +950,10 @@ int main() {
     auto m = f.make_monitor();
     expect(start(*m, kIOHIDOptionsTypeSeizeDevice).status == status::started);
 
-    m->async_stop_when([&]() -> bool {
+    require_accepted(m->async_stop_when([&]() -> bool {
       f.dispatcher->terminate();
       throw std::runtime_error("stop guard lost its dispatcher");
-    });
+    }));
     f.sync_run_loop();
     f.sync_run_loop();
     expect(f.iokit.closes == 1);
@@ -982,7 +992,7 @@ int main() {
     expect(m->seized());
 
     f.iokit.close_result = kIOReturnSuccess;
-    m->async_stop();
+    expect(m->async_stop() == submission::cleanup_only);
     f.sync_run_loop();
     expect(f.iokit.closes == 4);
     expect(!m->seized());
@@ -1071,7 +1081,7 @@ int main() {
         },
     });
     f.iokit.open_result = kIOReturnExclusiveAccess;
-    m->async_start(kIOHIDOptionsTypeNone, 20ms, starting.callback());
+    require_accepted(m->async_start(kIOHIDOptionsTypeNone, 20ms, starting.callback()));
     expect(starting.get().status == status::started);
     expect(errors == 1);
     expect(f.iokit.opens >= 2);
@@ -1133,13 +1143,13 @@ int main() {
       gate->wait_for(5s);
     });
     wait(entered->get_future());
-    m->async_start(kIOHIDOptionsTypeSeizeDevice, 0ms);
+    require_accepted(m->async_start(kIOHIDOptionsTypeSeizeDevice, 0ms));
     f.run_loop->enqueue(^{ backend->report(1); });
     f.sync_run_loop();
-    m->async_start(kIOHIDOptionsTypeNone, 0ms);
+    require_accepted(m->async_start(kIOHIDOptionsTypeNone, 0ms));
     f.run_loop->enqueue(^{ backend->report(2); });
     f.sync_run_loop();
-    m->async_stop(stopped.callback());
+    require_accepted(m->async_stop(stopped.callback()));
     f.sync_run_loop();
     expect(!m->seized());
 
@@ -1192,7 +1202,7 @@ int main() {
           callback_finished->set_value(destroy_done->wait_for(2s) == std::future_status::ready);
         },
     });
-    (*owner)->async_start(kIOHIDOptionsTypeNone, 0ms);
+    require_accepted((*owner)->async_start(kIOHIDOptionsTypeNone, 0ms));
     // The dispatcher callback can only finish after this run-loop block
     // releases the monitor whose started callback is still in flight.
     f.run_loop->enqueue(^{
@@ -1211,8 +1221,8 @@ int main() {
     const auto* context = &f;
     f.run_loop->enqueue(^{
       auto m = context->make_monitor();
-      m->async_start(kIOHIDOptionsTypeNone, 100ms);
-      m->async_stop([completion_called](const auto&) { *completion_called = true; });
+      require_accepted(m->async_start(kIOHIDOptionsTypeNone, 100ms));
+      require_accepted(m->async_stop([completion_called](const auto&) { *completion_called = true; }));
     });
     f.sync_run_loop();
     expect(f.iokit.opens == 0);
@@ -1263,9 +1273,9 @@ int main() {
       }
     });
     auto m = f.make_monitor();
-    m->async_stop([capture = std::move(capture), completed](const auto&) {
+    require_accepted(m->async_stop([capture = std::move(capture), completed](const auto&) {
       *completed = true;
-    });
+    }));
     f.sync_run_loop();
     m.reset();
     f.sync_run_loop();
@@ -1279,6 +1289,58 @@ int main() {
     expect(!completed->load());
   };
 
+  "a queued shutdown rejects reopen and overlapping shutdowns complete"_test = [] {
+    fixture f;
+    auto m = f.make_monitor();
+    expect(start(*m, kIOHIDOptionsTypeSeizeDevice).status == status::started);
+
+    auto entered = std::make_shared<std::promise<void>>();
+    auto release = std::make_shared<std::promise<void>>();
+    auto gate = std::make_shared<std::future<void>>(release->get_future());
+    f.run_loop->enqueue(^{
+      entered->set_value();
+      gate->wait_for(5s);
+    });
+    wait(entered->get_future());
+
+    notification<monitor::request_result> first;
+    notification<monitor::request_result> second;
+    notification<monitor::request_result> rejected;
+    const auto shutdown_result = m->async_shutdown(first.callback());
+    const auto start_result = m->async_start(kIOHIDOptionsTypeNone, 0ms, rejected.callback());
+    const auto stop_result = m->async_stop();
+    const auto second_shutdown_result = m->async_shutdown(second.callback());
+    release->set_value();
+
+    require_accepted(shutdown_result);
+    require_accepted(second_shutdown_result);
+    expect(start_result == submission::shutdown);
+    expect(stop_result == submission::shutdown);
+    expect(first.get().status == status::stopped);
+    expect(second.get().status == status::shutdown);
+    expect(rejected.future.wait_for(0ms) == std::future_status::timeout);
+    expect(f.iokit.opens == 1);
+    expect(f.iokit.closes == 1);
+    expect(f.iokit.unschedules == 1);
+  };
+
+  "shutdown without a dispatcher reports cleanup only and unregisters the device"_test = [] {
+    fixture f;
+    auto m = f.make_monitor();
+    expect(start(*m).status == status::started);
+    f.dispatcher->terminate();
+
+    notification<monitor::request_result> shutdown_result;
+    expect(m->async_shutdown(shutdown_result.callback()) == submission::cleanup_only);
+    expect(m->async_start(kIOHIDOptionsTypeNone, 0ms) == submission::shutdown);
+    f.sync_run_loop();
+
+    expect(shutdown_result.future.wait_for(0ms) == std::future_status::timeout);
+    expect(f.iokit.closes == 1);
+    expect(f.iokit.unschedules == 1);
+    expect(!f.iokit.native_open.load());
+  };
+
   "explicit shutdown unregisters the connection before completion"_test = [] {
     fixture f;
     notification<monitor::stopped_event> stopped;
@@ -1290,10 +1352,11 @@ int main() {
     f.iokit.close_result = kIOReturnError;
     expect(shutdown(*m).status == status::failed);
     expect(f.iokit.unschedules == 0);
+    expect(m->async_start(kIOHIDOptionsTypeNone, 0ms) == submission::shutdown);
     f.iokit.close_result = kIOReturnSuccess;
     expect(shutdown(*m).status == status::stopped);
     expect(stopped.get().reason == monitor::stop_reason::shutdown);
     expect(f.iokit.unschedules == 1);
-    expect(start(*m).status == status::shutdown);
+    expect(m->async_start(kIOHIDOptionsTypeNone, 0ms) == submission::shutdown);
   };
 }
