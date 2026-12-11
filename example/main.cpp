@@ -113,12 +113,16 @@ int main() {
             },
         });
     auto subscription = m->connect({
-        .started = [registry_entry_id](const auto& event) { std::cout << "started " << registry_entry_id
-                                                                      << " connection:" << event.opened.id
-                                                                      << " seized:" << event.opened.seized()
-                                                                      << std::endl; },
-        .stopped = [registry_entry_id](const auto& event) { std::cout << "stopped " << registry_entry_id
-                                                                      << " connection:" << event.closed.id << std::endl; },
+        .started = [registry_entry_id](const auto& event) {
+          std::cout << "started " << registry_entry_id
+                    << " connection:" << event.opened.id
+                    << " seized:" << event.opened.seized()
+                    << std::endl;
+        },
+        .stopped = [registry_entry_id](const auto& event) {
+          std::cout << "stopped " << registry_entry_id
+                    << " connection:" << event.closed.id << std::endl;
+        },
         .input_values_arrived = [](const auto& input) {
           for (const auto& value_ptr : *input.values) {
             if (auto e = IOHIDValueGetElement(*value_ptr)) {
@@ -129,14 +133,19 @@ int main() {
                         << " seized:" << input.source.seized()
                         << std::endl;
             }
-          } },
-        .input_report_arrived = [](const auto& input) { std::cout << "input_report:"
-                                                                  << input.report_id
-                                                                  << " (" << input.report->size() << " bytes)"
-                                                                  << " time_stamp:" << input.time_stamp
-                                                                  << " seized:" << input.source.seized()
-                                                                  << std::endl; },
-        .error_occurred = [](const auto& error) { std::cerr << "error_occurred " << error.message() << " " << error.code << std::endl; },
+          }
+        },
+        .input_report_arrived = [](const auto& input) {
+          std::cout << "input_report:"
+                    << input.report_id
+                    << " (" << input.report->size() << " bytes)"
+                    << " time_stamp:" << input.time_stamp
+                    << " seized:" << input.source.seized()
+                    << std::endl;
+        },
+        .error_occurred = [](const auto& error) {
+          std::cerr << "error_occurred " << error.message() << " " << error.code << std::endl;
+        },
     });
     monitors.insert_or_assign(registry_entry_id, monitored_device{m, std::move(subscription)});
 
@@ -149,8 +158,11 @@ int main() {
       .device_matched = std::move(on_device_matched),
       .device_terminated = [&monitors](auto registry_entry_id) {
         std::cout << "device_terminated registry_entry_id:" << registry_entry_id << std::endl;
-        monitors.erase(registry_entry_id); },
-      .error_occurred = [](const auto& message, auto iokit_return) { std::cerr << "error_occurred " << message << " " << iokit_return << std::endl; },
+        monitors.erase(registry_entry_id);
+      },
+      .error_occurred = [](const auto& message, auto iokit_return) {
+        std::cerr << "error_occurred " << message << " " << iokit_return << std::endl;
+      },
   });
 
   hid_manager->async_start();
@@ -166,7 +178,9 @@ int main() {
   // ============================================================
 
   auto stopped = pqrs::make_thread_wait();
-  const auto stop_requested = hid_manager->async_stop([stopped] { stopped->notify(); });
+  const auto stop_requested = hid_manager->async_stop([stopped] {
+    stopped->notify();
+  });
   if (stop_requested) {
     stopped->wait_notice();
   } else {

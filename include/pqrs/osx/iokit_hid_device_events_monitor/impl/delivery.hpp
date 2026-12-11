@@ -71,7 +71,10 @@ struct iokit_hid_device_events_monitor::delivery final : dispatcher::extra::disp
     return notifications_.connect([weak = weak_from_this(), stored = std::move(stored)](const notification& event, std::exception_ptr& first_error) {
       if (auto self = weak.lock(); self && self->active) {
         try {
-          std::visit([&](const auto& payload) { payload.deliver(*stored); }, event);
+          std::visit([&](const auto& payload) {
+            payload.deliver(*stored);
+          },
+                     event);
         } catch (...) {
           if (!first_error) {
             first_error = std::current_exception();

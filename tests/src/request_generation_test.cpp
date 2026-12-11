@@ -211,7 +211,9 @@ struct notification final {
   std::future<T> future{promise->get_future()};
 
   auto callback() const {
-    return [promise = promise](const T& value) { promise->set_value(value); };
+    return [promise = promise](const T& value) {
+      promise->set_value(value);
+    };
   }
 
   T get() { return wait(std::move(future)); }
@@ -301,13 +303,19 @@ int main() {
     });
     auto m = f.make_monitor();
     auto throwing_subscription = m->connect({
-        .started = [](const auto&) { throw std::runtime_error("started handler"); },
+        .started = [](const auto&) {
+          throw std::runtime_error("started handler");
+        },
     });
     size_t starts = 0;
     size_t stops = 0;
     const monitor::handlers handlers{
-        .started = [&](const auto&) { ++starts; },
-        .stopped = [&](const auto&) { ++stops; },
+        .started = [&](const auto&) {
+          ++starts;
+        },
+        .stopped = [&](const auto&) {
+          ++stops;
+        },
     };
     auto subscription = m->connect(handlers);
     expect(subscription.connected());
@@ -364,7 +372,9 @@ int main() {
   "a deferred mode change keeps the existing connection open"_test = [] {
     fixture f;
     auto m = f.make_monitor({.observe_input_values = false,
-                             .can_open = [](IOOptionBits options) { return options == kIOHIDOptionsTypeNone; }});
+                             .can_open = [](IOOptionBits options) {
+                               return options == kIOHIDOptionsTypeNone;
+                             }});
     auto initial = start(*m);
     auto deferred = start(*m, kIOHIDOptionsTypeSeizeDevice);
 
@@ -440,8 +450,12 @@ int main() {
     std::atomic<int> state_changes{0};
     auto m = f.make_monitor();
     auto subscription = m->connect({
-        .started = [&](const auto&) { ++state_changes; },
-        .stopped = [&](const auto&) { ++state_changes; },
+        .started = [&](const auto&) {
+          ++state_changes;
+        },
+        .stopped = [&](const auto&) {
+          ++state_changes;
+        },
     });
 
     f.run_loop->enqueue(^{ release->wait_for(5s); });
@@ -465,11 +479,17 @@ int main() {
     std::atomic<bool> on_dispatcher{false};
     auto m = f.make_monitor();
     auto subscription = m->connect({
-        .stopped = [&](const auto&) { signaled = true; },
+        .stopped = [&](const auto&) {
+          signaled = true;
+        },
     });
-    require_accepted(m->async_stop_when([] { return false; }, [&](const auto& result) {
-      on_dispatcher = m->dispatcher_thread();
-      stopped.callback()(result); }));
+    require_accepted(m->async_stop_when([] {
+      return false;
+    },
+                                        [&](const auto& result) {
+                                          on_dispatcher = m->dispatcher_thread();
+                                          stopped.callback()(result);
+                                        }));
 
     expect(stopped.get().status == status::already_stopped);
     expect(on_dispatcher.load());
@@ -483,8 +503,12 @@ int main() {
     std::vector<monitor::stopped_event> transitions;
     auto m = f.make_monitor({.observe_input_values = true});
     auto subscription = m->connect({
-        .stopped = [&](const auto& event) { transitions.push_back(event); },
-        .input_values_arrived = [callback = values.callback()](const auto& event) { callback(event.values->size()); },
+        .stopped = [&](const auto& event) {
+          transitions.push_back(event);
+        },
+        .input_values_arrived = [callback = values.callback()](const auto& event) {
+          callback(event.values->size());
+        },
         .error_occurred = close_error.callback(),
     });
     auto initial = start(*m, kIOHIDOptionsTypeSeizeDevice);
@@ -521,7 +545,9 @@ int main() {
     std::atomic<int> stops{0};
     auto m = f.make_monitor();
     auto subscription = m->connect({
-        .stopped = [&](const auto&) { ++stops; },
+        .stopped = [&](const auto&) {
+          ++stops;
+        },
     });
     auto initial = start(*m, kIOHIDOptionsTypeSeizeDevice);
 
@@ -548,7 +574,9 @@ int main() {
     std::atomic<int> transitions{0};
     auto m = f.make_monitor({.observe_input_values = true});
     auto subscription = m->connect({
-        .started = [&](const auto&) { ++transitions; },
+        .started = [&](const auto&) {
+          ++transitions;
+        },
     });
     f.iokit.fail_queue_create = true;
 
@@ -597,8 +625,12 @@ int main() {
     std::atomic<int> stops{0};
     auto m = f.make_monitor();
     auto subscription = m->connect({
-        .stopped = [&](const auto&) { ++stops; },
-        .device_removed = [&] { ++removals; },
+        .stopped = [&](const auto&) {
+          ++stops;
+        },
+        .device_removed = [&] {
+          ++removals;
+        },
     });
 
     f.run_loop->enqueue(^{
@@ -620,12 +652,19 @@ int main() {
     std::atomic<int> removals{0};
     auto m = f.make_monitor();
     auto subscription = m->connect({
-        .stopped = [&](const auto& event) { stop_reasons.push_back(event.reason); },
-        .device_removed = [&] { ++removals; },
+        .stopped = [&](const auto& event) {
+          stop_reasons.push_back(event.reason);
+        },
+        .device_removed = [&] {
+          ++removals;
+        },
     });
     expect(start(*m, kIOHIDOptionsTypeSeizeDevice).status == status::started);
 
-    require_accepted(m->async_stop_when([] { return false; }, stopped.callback()));
+    require_accepted(m->async_stop_when([] {
+      return false;
+    },
+                                        stopped.callback()));
     f.run_loop->enqueue(^{ backend->remove(); });
     expect(stopped.get().status == status::device_removed);
     expect(stop_reasons == std::vector{monitor::stop_reason::device_removal});
@@ -663,11 +702,14 @@ int main() {
     notification<monitor::stopped_event> stopped;
     auto subscription = m->connect({
         .stopped = stopped.callback(),
-        .input_report_arrived = [&](const auto&) { ++delivered; },
+        .input_report_arrived = [&](const auto&) {
+          ++delivered;
+        },
         .error_occurred = [&](const auto& error) {
           if (error.source == error_source::input_overrun && error.code.get() == kIOReturnOverrun) {
             ++overruns;
-          } },
+          }
+        },
     });
     expect(start(*m, kIOHIDOptionsTypeSeizeDevice).status == status::started);
 
@@ -717,7 +759,9 @@ int main() {
     std::atomic<int> delivered{0};
     auto subscription = m->connect({
         .stopped = stopped.callback(),
-        .input_values_arrived = [&](const auto&) { ++delivered; },
+        .input_values_arrived = [&](const auto&) {
+          ++delivered;
+        },
     });
     expect(start(*m).status == status::started);
 
@@ -742,7 +786,9 @@ int main() {
     f.iokit.close_result = kIOReturnBusy;
 
     f.run_loop->enqueue(^{
-      backend->on_close = [] { backend->close_result = kIOReturnSuccess; };
+      backend->on_close = [] {
+        backend->close_result = kIOReturnSuccess;
+      };
       backend->value_length = 3 * 1024 * 1024;
       backend->values_remaining = 3;
       backend->values_callback(backend->values_context, kIOReturnSuccess, nullptr);
@@ -816,7 +862,9 @@ int main() {
     fixture f;
     auto m = f.make_monitor();
     f.iokit.open_result = kIOReturnBusy;
-    f.iokit.on_open = [&] { f.dispatcher->terminate(); };
+    f.iokit.on_open = [&] {
+      f.dispatcher->terminate();
+    };
 
     require_accepted(m->async_start(kIOHIDOptionsTypeSeizeDevice, 10ms));
     f.wait_for_timer(50ms);
@@ -827,7 +875,9 @@ int main() {
   "a successful open is rolled back when the dispatcher terminates during IOKit open"_test = [] {
     fixture f;
     auto m = f.make_monitor({.observe_input_values = true});
-    f.iokit.on_open = [&] { f.dispatcher->terminate(); };
+    f.iokit.on_open = [&] {
+      f.dispatcher->terminate();
+    };
 
     require_accepted(m->async_start(kIOHIDOptionsTypeSeizeDevice, 0ms));
     f.sync_run_loop();
@@ -901,8 +951,12 @@ int main() {
     notification<monitor::input_report> report;
     notification<monitor::error_event> reported_error;
     auto subscription = m->connect({
-        .started = [&](const auto&) { ++starts; },
-        .stopped = [&](const auto&) { ++stops; },
+        .started = [&](const auto&) {
+          ++starts;
+        },
+        .stopped = [&](const auto&) {
+          ++stops;
+        },
         .input_report_arrived = report.callback(),
         .error_occurred = reported_error.callback(),
     });
@@ -933,15 +987,23 @@ int main() {
     auto m = f.make_monitor({
         .observe_input_values = true,
         .observe_input_reports = true,
-        .input_report_filter_started = [] { throw std::runtime_error("filter initialization failed"); },
+        .input_report_filter_started = [] {
+          throw std::runtime_error("filter initialization failed");
+        },
     });
     size_t starts = 0;
     size_t stops = 0;
     std::vector<monitor::error_source> errors;
     auto subscription = m->connect({
-        .started = [&](const auto&) { ++starts; },
-        .stopped = [&](const auto&) { ++stops; },
-        .error_occurred = [&](const auto& error) { errors.push_back(error.source); },
+        .started = [&](const auto&) {
+          ++starts;
+        },
+        .stopped = [&](const auto&) {
+          ++stops;
+        },
+        .error_occurred = [&](const auto& error) {
+          errors.push_back(error.source);
+        },
     });
 
     f.iokit.close_result = kIOReturnBusy;
@@ -971,12 +1033,18 @@ int main() {
       auto m = f.make_monitor({
           .observe_input_values = false,
           .observe_input_reports = true,
-          .input_report_filter_started = [] { throw std::runtime_error("filter initialization failed"); },
+          .input_report_filter_started = [] {
+            throw std::runtime_error("filter initialization failed");
+          },
       });
       size_t transitions = 0;
       auto subscription = m->connect({
-          .started = [&](const auto&) { ++transitions; },
-          .stopped = [&](const auto&) { ++transitions; },
+          .started = [&](const auto&) {
+            ++transitions;
+          },
+          .stopped = [&](const auto&) {
+            ++transitions;
+          },
       });
       f.iokit.open_result = open_result;
       f.iokit.close_result = kIOReturnBusy;
@@ -1137,7 +1205,9 @@ int main() {
     auto m = f.make_monitor();
     expect(start(*m, kIOHIDOptionsTypeSeizeDevice).status == status::started);
     f.iokit.close_result = kIOReturnBusy;
-    f.run_loop->enqueue(^{ backend->on_close = [] { backend->close_result = kIOReturnSuccess; }; });
+    f.run_loop->enqueue(^{ backend->on_close = [] {
+                             backend->close_result = kIOReturnSuccess;
+                           }; });
     f.sync_run_loop();
     f.dispatcher->terminate();
 
@@ -1201,8 +1271,12 @@ int main() {
     std::atomic<int> transitions{0};
     auto m = f.make_monitor();
     auto subscription = m->connect({
-        .started = [&](const auto&) { ++transitions; },
-        .stopped = [&](const auto&) { ++transitions; },
+        .started = [&](const auto&) {
+          ++transitions;
+        },
+        .stopped = [&](const auto&) {
+          ++transitions;
+        },
     });
     f.iokit.open_result = kIOReturnExclusiveAccess;
 
@@ -1221,7 +1295,9 @@ int main() {
     std::atomic<int> stops{0};
     auto m = f.make_monitor();
     auto subscription = m->connect({
-        .stopped = [&](const auto&) { ++stops; },
+        .stopped = [&](const auto&) {
+          ++stops;
+        },
     });
     f.iokit.open_result = kIOReturnExclusiveAccess;
     f.iokit.close_result = kIOReturnError;
@@ -1282,7 +1358,9 @@ int main() {
     std::atomic<int> removals{0};
     auto m = f.make_monitor();
     auto subscription = m->connect({
-        .device_removed = [&] { ++removals; },
+        .device_removed = [&] {
+          ++removals;
+        },
     });
     expect(start(*m).status == status::started);
     f.iokit.close_result = kIOReturnNoDevice;
@@ -1305,9 +1383,15 @@ int main() {
     std::vector<monitor::connection> reports;
     auto m = f.make_monitor({.observe_input_values = false, .observe_input_reports = true});
     auto subscription = m->connect({
-        .started = [&](const auto& event) { starts.push_back(event.opened); },
-        .stopped = [&](const auto& event) { stops.push_back(event); },
-        .input_report_arrived = [&](const auto& event) { reports.push_back(event.source); },
+        .started = [&](const auto& event) {
+          starts.push_back(event.opened);
+        },
+        .stopped = [&](const auto& event) {
+          stops.push_back(event);
+        },
+        .input_report_arrived = [&](const auto& event) {
+          reports.push_back(event.source);
+        },
     });
 
     block_dispatcher.enqueue_to_dispatcher([gate, entered] {
@@ -1394,7 +1478,9 @@ int main() {
     f.run_loop->enqueue(^{
       auto m = context->make_monitor();
       require_accepted(m->async_start(kIOHIDOptionsTypeNone, 100ms));
-      require_accepted(m->async_stop([completion_called](const auto&) { *completion_called = true; }));
+      require_accepted(m->async_stop([completion_called](const auto&) {
+        *completion_called = true;
+      }));
     });
     f.sync_run_loop();
     expect(f.iokit.opens == 0);
@@ -1454,7 +1540,9 @@ int main() {
     expect(!completed->load());
 
     auto drained = std::make_shared<std::promise<void>>();
-    blocker.enqueue_to_dispatcher([drained] { drained->set_value(); });
+    blocker.enqueue_to_dispatcher([drained] {
+      drained->set_value();
+    });
     unblocked->set_value();
     wait(drained->get_future());
     expect(released_on_dispatcher->load());
