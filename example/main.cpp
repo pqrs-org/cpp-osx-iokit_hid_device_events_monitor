@@ -1,4 +1,3 @@
-#include <pqrs/thread_wait.hpp>
 #include <IOKit/hid/IOHIDElement.h>
 #include <IOKit/hid/IOHIDUsageTables.h>
 #include <IOKit/hid/IOHIDValue.h>
@@ -12,6 +11,7 @@
 #include <pqrs/osx/autorelease_pool.hpp>
 #include <pqrs/osx/iokit_hid_device_events_monitor.hpp>
 #include <pqrs/osx/iokit_hid_manager.hpp>
+#include <pqrs/thread_wait.hpp>
 #include <pthread.h>
 #include <sstream>
 #include <string_view>
@@ -164,9 +164,9 @@ int main() {
   };
 
   auto hid_manager = pqrs::osx::iokit_hid_manager::make(dispatcher,
-                                                       run_loop_thread,
-                                                       matching_dictionaries,
-                                                       std::move(callbacks));
+                                                        run_loop_thread,
+                                                        matching_dictionaries,
+                                                        std::move(callbacks));
   if (!hid_manager) {
     std::cerr << "Failed to create the HID manager." << std::endl;
     run_loop_thread->terminate();
