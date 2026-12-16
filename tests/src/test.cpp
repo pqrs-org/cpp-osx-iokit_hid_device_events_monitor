@@ -1,3 +1,4 @@
+#include <pqrs/thread_wait.hpp>
 #include <boost/ut.hpp>
 #include <pqrs/osx/iokit_hid_device_events_monitor.hpp>
 #include <stdexcept>

@@ -1,3 +1,4 @@
+#include <pqrs/thread_wait.hpp>
 #include <IOKit/hid/IOHIDElement.h>
 #include <IOKit/hid/IOHIDUsageTables.h>
 #include <IOKit/hid/IOHIDValue.h>
@@ -14,6 +15,7 @@
 #include <pthread.h>
 #include <sstream>
 #include <string_view>
+#include <utility>
 
 namespace {
 std::string escape_device_name(std::string_view name) {
@@ -74,10 +76,6 @@ int main() {
           pqrs::hid::usage_page::generic_desktop,
           pqrs::hid::usage::generic_desktop::pointer),
   };
-
-  auto hid_manager = std::make_unique<pqrs::osx::iokit_hid_manager>(dispatcher,
-                                                                    run_loop_thread,
-                                                                    matching_dictionaries);
 
   auto on_device_matched = [dispatcher, run_loop_thread, &monitors](auto registry_entry_id, const auto& device_ptr) {
     if (!device_ptr) {
@@ -154,7 +152,7 @@ int main() {
     }
   };
 
-  auto manager_subscription = hid_manager->connect({
+  pqrs::osx::iokit_hid_manager::handlers callbacks{
       .device_matched = std::move(on_device_matched),
       .device_terminated = [&monitors](auto registry_entry_id) {
         std::cout << "device_terminated registry_entry_id:" << registry_entry_id << std::endl;
@@ -163,9 +161,26 @@ int main() {
       .error_occurred = [](const auto& message, auto iokit_return) {
         std::cerr << "error_occurred " << message << " " << iokit_return << std::endl;
       },
-  });
+  };
 
-  hid_manager->async_start();
+  auto hid_manager = pqrs::osx::iokit_hid_manager::make(dispatcher,
+                                                       run_loop_thread,
+                                                       matching_dictionaries,
+                                                       std::move(callbacks));
+  if (!hid_manager) {
+    std::cerr << "Failed to create the HID manager." << std::endl;
+    run_loop_thread->terminate();
+    dispatcher->terminate();
+    return EXIT_FAILURE;
+  }
+
+  if (!hid_manager->async_start()) {
+    std::cerr << "Failed to submit the HID manager start request." << std::endl;
+    hid_manager.reset();
+    run_loop_thread->terminate();
+    dispatcher->terminate();
+    return EXIT_FAILURE;
+  }
 
   // ============================================================
 
@@ -177,19 +192,11 @@ int main() {
 
   // ============================================================
 
-  auto stopped = pqrs::make_thread_wait();
-  const auto stop_requested = hid_manager->async_stop([stopped] {
-    stopped->notify();
-  });
-  if (stop_requested) {
-    stopped->wait_notice();
-  } else {
-    std::cerr << "Failed to submit the HID manager stop request." << std::endl;
-  }
-  manager_subscription.reset();
+  // Destruction disables manager callbacks and waits for a running callback.
+  // No callback can modify monitors after this returns.
   hid_manager = nullptr;
 
-  bool shutdowns_succeeded = stop_requested;
+  bool shutdowns_succeeded = true;
   std::vector<std::pair<pqrs::osx::iokit_registry_entry_id::value_t, std::future<monitor::request_result>>> shutdowns;
   for (const auto& [registry_entry_id, entry] : monitors) {
     auto done = std::make_shared<std::promise<monitor::request_result>>();
