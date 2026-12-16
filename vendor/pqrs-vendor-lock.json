@@ -7,5 +7,6 @@
   "pqrs_osx_iokit_hid_manager",
   "pqrs_osx_iokit_return",
   "pqrs_signal_slot",
+  "pqrs_thread_wait",
   "ut"
 ]
