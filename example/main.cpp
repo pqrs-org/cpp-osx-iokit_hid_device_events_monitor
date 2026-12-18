@@ -11,6 +11,7 @@
 #include <pqrs/osx/autorelease_pool.hpp>
 #include <pqrs/osx/iokit_hid_device_events_monitor.hpp>
 #include <pqrs/osx/iokit_hid_manager.hpp>
+#include <pqrs/osx/iokit_service_monitor.hpp>
 #include <pqrs/thread_wait.hpp>
 #include <pthread.h>
 #include <sstream>
@@ -55,6 +56,8 @@ int main() {
                                                                    execute_with_autorelease_pool);
   auto run_loop_thread = std::make_shared<pqrs::cf::run_loop_thread>(pqrs::cf::run_loop_thread::failure_policy::abort,
                                                                      execute_with_autorelease_pool);
+  pqrs::osx::iokit_service_monitor::initialize_shared_run_loop_thread(
+      pqrs::cf::run_loop_thread::failure_policy::abort);
 
   using monitor = pqrs::osx::iokit_hid_device_events_monitor;
   struct monitored_device final {
@@ -164,13 +167,13 @@ int main() {
   };
 
   auto hid_manager = pqrs::osx::iokit_hid_manager::make(dispatcher,
-                                                        run_loop_thread,
                                                         matching_dictionaries,
                                                         std::move(callbacks));
   if (!hid_manager) {
     std::cerr << "Failed to create the HID manager." << std::endl;
     run_loop_thread->terminate();
     dispatcher->terminate();
+    pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
     return EXIT_FAILURE;
   }
 
@@ -179,6 +182,7 @@ int main() {
     hid_manager.reset();
     run_loop_thread->terminate();
     dispatcher->terminate();
+    pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
     return EXIT_FAILURE;
   }
 
@@ -230,6 +234,7 @@ int main() {
 
   dispatcher->terminate();
   dispatcher = nullptr;
+  pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
 
   std::cout << "finished" << std::endl;
 
