@@ -224,7 +224,10 @@ public:
   explicit fixture(pqrs::dispatcher::dispatcher::execution_wrapper wrapper = {})
       : dispatcher(std::make_shared<pqrs::dispatcher::dispatcher>(clock, std::move(wrapper))) {
     monitor::initialize_shared_run_loop_thread(pqrs::cf::run_loop_thread::failure_policy::abort);
-    run_loop = pqrs::osx::detail::iokit_hid_device_events_monitor_shared_run_loop_thread::instance().get();
+    {
+      auto lease = pqrs::osx::detail::iokit_hid_device_events_monitor_shared_run_loop_thread::instance().acquire();
+      run_loop = lease.thread();
+    }
     backend = &iokit;
   }
 

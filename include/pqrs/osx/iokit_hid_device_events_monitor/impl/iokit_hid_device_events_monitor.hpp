@@ -34,17 +34,12 @@ inline iokit_hid_device_events_monitor::~iokit_hid_device_events_monitor() {
 }
 
 inline signal_slot::scoped_connection iokit_hid_device_events_monitor::connect(const handlers& callbacks) {
-  auto weak = std::weak_ptr(delivery_);
   auto copy = callbacks;
-  if (auto state = weak.lock()) {
-    return state->connect(copy);
-  }
-  return {};
+  return delivery_->connect(copy);
 }
 
 inline signal_slot::scoped_connection iokit_hid_device_events_monitor::connect(handlers&& callbacks) {
-  auto state = delivery_;
-  return state->connect(callbacks);
+  return delivery_->connect(callbacks);
 }
 
 inline iokit_hid_device_events_monitor::submission_status iokit_hid_device_events_monitor::async_start(IOOptionBits options,

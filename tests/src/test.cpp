@@ -35,7 +35,11 @@ int main() {
     auto dispatcher = std::make_shared<pqrs::dispatcher::dispatcher>(time_source);
     using monitor_type = pqrs::osx::iokit_hid_device_events_monitor;
     monitor_type::initialize_shared_run_loop_thread(pqrs::cf::run_loop_thread::failure_policy::abort);
-    auto run_loop_thread = pqrs::osx::detail::iokit_hid_device_events_monitor_shared_run_loop_thread::instance().get();
+    std::shared_ptr<pqrs::cf::run_loop_thread> run_loop_thread;
+    {
+      auto lease = pqrs::osx::detail::iokit_hid_device_events_monitor_shared_run_loop_thread::instance().acquire();
+      run_loop_thread = lease.thread();
+    }
 
     // Observe input values only.
     auto monitor = std::make_unique<monitor_type>(dispatcher, nullptr);
