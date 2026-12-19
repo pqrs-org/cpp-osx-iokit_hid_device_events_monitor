@@ -12,15 +12,26 @@ add_link_options(-fsanitize=address)
 include_directories(${CMAKE_CURRENT_LIST_DIR}/../../include)
 include_directories(SYSTEM ${CMAKE_CURRENT_LIST_DIR}/../../vendor/vendor/include)
 
-project (test)
+project (test LANGUAGES CXX OBJC)
+
+set(AUTORELEASE_POOL_IMPL
+  ${CMAKE_CURRENT_LIST_DIR}/../../vendor/vendor/src/pqrs/osx/autorelease_pool/PQRSOSXAutoreleasePoolImpl.m
+)
+
+set_source_files_properties(
+  ${AUTORELEASE_POOL_IMPL}
+  PROPERTIES
+  COMPILE_OPTIONS -fno-objc-arc
+)
 
 add_executable(
   test
   test.cpp
+  ${AUTORELEASE_POOL_IMPL}
 )
 
-add_executable(request_generation_test request_generation_test.cpp)
+add_executable(request_generation_test request_generation_test.cpp ${AUTORELEASE_POOL_IMPL})
 
 foreach(target IN ITEMS test request_generation_test)
-  target_link_libraries(${target} "-framework CoreFoundation" "-framework IOKit")
+  target_link_libraries(${target} "-framework CoreFoundation" "-framework Foundation" "-framework IOKit")
 endforeach()

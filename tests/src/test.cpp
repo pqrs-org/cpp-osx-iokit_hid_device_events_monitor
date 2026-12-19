@@ -20,31 +20,31 @@ int main() {
     };
     auto source = std::make_shared<pqrs::dispatcher::pseudo_time_source>();
     auto dispatcher = std::make_shared<pqrs::dispatcher::dispatcher>(source);
-    auto run_loop_thread = std::make_shared<pqrs::cf::run_loop_thread>();
+    using monitor_type = pqrs::osx::iokit_hid_device_events_monitor;
+    monitor_type::initialize_shared_run_loop_thread(pqrs::cf::run_loop_thread::failure_policy::abort);
     pqrs::osx::iokit_hid_device_events_monitor::parameters parameters;
     parameters.input_report_filter = throwing_filter{};
     expect(throws<std::runtime_error>([&] {
-      pqrs::osx::iokit_hid_device_events_monitor monitor(dispatcher, run_loop_thread, nullptr, parameters);
+      monitor_type monitor(dispatcher, nullptr, parameters);
     }));
-    run_loop_thread->terminate();
+    monitor_type::terminate_shared_run_loop_thread();
   };
 
   "iokit_hid_device_events_monitor"_test = [] {
     auto time_source = std::make_shared<pqrs::dispatcher::hardware_time_source>();
     auto dispatcher = std::make_shared<pqrs::dispatcher::dispatcher>(time_source);
-    auto run_loop_thread = std::make_shared<pqrs::cf::run_loop_thread>();
+    using monitor_type = pqrs::osx::iokit_hid_device_events_monitor;
+    monitor_type::initialize_shared_run_loop_thread(pqrs::cf::run_loop_thread::failure_policy::abort);
+    auto run_loop_thread = pqrs::osx::detail::iokit_hid_device_events_monitor_shared_run_loop_thread::instance().get();
 
     // Observe input values only.
-    auto monitor = std::make_unique<pqrs::osx::iokit_hid_device_events_monitor>(dispatcher,
-                                                                                run_loop_thread,
-                                                                                nullptr);
+    auto monitor = std::make_unique<monitor_type>(dispatcher, nullptr);
     expect(!monitor->seized());
     monitor = nullptr;
 
     // Observe input reports only.
-    monitor = std::make_unique<pqrs::osx::iokit_hid_device_events_monitor>(
+    monitor = std::make_unique<monitor_type>(
         dispatcher,
-        run_loop_thread,
         nullptr,
         pqrs::osx::iokit_hid_device_events_monitor::parameters{
             .observe_input_values = false,
@@ -58,9 +58,8 @@ int main() {
     monitor = nullptr;
 
     // Observe both input values and input reports.
-    monitor = std::make_unique<pqrs::osx::iokit_hid_device_events_monitor>(
+    monitor = std::make_unique<monitor_type>(
         dispatcher,
-        run_loop_thread,
         nullptr,
         pqrs::osx::iokit_hid_device_events_monitor::parameters{
             .observe_input_values = true,
@@ -79,9 +78,7 @@ int main() {
       auto wait = pqrs::make_thread_wait();
 
       run_loop_thread->enqueue(^{
-        auto monitor = std::make_unique<pqrs::osx::iokit_hid_device_events_monitor>(dispatcher,
-                                                                                    run_loop_thread,
-                                                                                    nullptr);
+        auto monitor = std::make_unique<monitor_type>(dispatcher, nullptr);
         monitor = nullptr;
         wait->notify();
       });
@@ -89,7 +86,7 @@ int main() {
       wait->wait_notice();
     }
 
-    run_loop_thread->terminate();
+    monitor_type::terminate_shared_run_loop_thread();
     run_loop_thread = nullptr;
 
     dispatcher->terminate();

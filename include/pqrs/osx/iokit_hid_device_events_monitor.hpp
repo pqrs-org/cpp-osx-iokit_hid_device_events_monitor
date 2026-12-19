@@ -195,16 +195,22 @@ public:
   iokit_hid_device_events_monitor(const iokit_hid_device_events_monitor&) = delete;
   iokit_hid_device_events_monitor& operator=(const iokit_hid_device_events_monitor&) = delete;
 
-  // Reuse an external run loop so creating a monitor does not create a
-  // CFRunLoop thread per device (repeated initialization may hang on macOS 13).
-  // Keep the run loop alive through cleanup and the dispatcher alive through
-  // completion delivery. Shut down a monitor before reusing its device reference.
+  // Initialize once before creating monitors, then terminate after destroying
+  // them. The shared run loop stays alive across monitor recreation. The
+  // failure policy controls what happens if the run loop fails to start.
+  // Duplicate initialization or termination, or termination with live
+  // monitors or in-flight delivery, aborts. Queued destruction cleanup
+  // finishes before termination.
+  static void initialize_shared_run_loop_thread(cf::run_loop_thread::failure_policy failure_policy);
+  static void terminate_shared_run_loop_thread();
+
+  // The shared run loop must be initialized before constructing a monitor.
+  // Keep the dispatcher alive through completion delivery. Shut down a
+  // monitor before reusing its device reference.
   iokit_hid_device_events_monitor(std::weak_ptr<dispatcher::dispatcher> dispatcher,
-                                  not_null_shared_ptr_t<cf::run_loop_thread> run_loop_thread,
                                   IOHIDDeviceRef device);
 
   iokit_hid_device_events_monitor(std::weak_ptr<dispatcher::dispatcher> dispatcher,
-                                  not_null_shared_ptr_t<cf::run_loop_thread> run_loop_thread,
                                   IOHIDDeviceRef device,
                                   const parameters& parameters);
 

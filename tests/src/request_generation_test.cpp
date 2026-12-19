@@ -223,18 +223,27 @@ class fixture final {
 public:
   explicit fixture(pqrs::dispatcher::dispatcher::execution_wrapper wrapper = {})
       : dispatcher(std::make_shared<pqrs::dispatcher::dispatcher>(clock, std::move(wrapper))) {
+    monitor::initialize_shared_run_loop_thread(pqrs::cf::run_loop_thread::failure_policy::abort);
+    run_loop = pqrs::osx::detail::iokit_hid_device_events_monitor_shared_run_loop_thread::instance().get();
     backend = &iokit;
   }
 
   ~fixture() {
-    run_loop->terminate();
+    if (run_loop) {
+      terminate_run_loop();
+    }
     dispatcher->terminate();
     backend = nullptr;
   }
 
+  void terminate_run_loop() {
+    monitor::terminate_shared_run_loop_thread();
+    run_loop.reset();
+  }
+
   auto make_monitor(monitor::parameters parameters = {.observe_input_values = false}) const {
     auto device = reinterpret_cast<IOHIDDeviceRef>(const_cast<void*>(static_cast<const void*>(CFSTR("mock device"))));
-    return std::make_unique<monitor>(dispatcher, run_loop, device, parameters);
+    return std::make_unique<monitor>(dispatcher, device, parameters);
   }
 
   void sync_run_loop() const {
@@ -258,7 +267,7 @@ public:
   fake_iokit iokit;
   std::shared_ptr<pqrs::dispatcher::hardware_time_source> clock = std::make_shared<pqrs::dispatcher::hardware_time_source>();
   std::shared_ptr<pqrs::dispatcher::dispatcher> dispatcher;
-  std::shared_ptr<pqrs::cf::run_loop_thread> run_loop = std::make_shared<pqrs::cf::run_loop_thread>();
+  std::shared_ptr<pqrs::cf::run_loop_thread> run_loop;
 };
 
 class dispatcher_probe final : public pqrs::dispatcher::dispatcher_client {
@@ -292,6 +301,19 @@ monitor::request_result shutdown(monitor& m) {
 int main() {
   using namespace boost::ut;
   using namespace boost::ut::literals;
+
+  "shared run loop drains native cleanup before termination"_test = [] {
+    fixture f;
+    auto first = f.make_monitor();
+    auto second = f.make_monitor();
+    expect(start(*first).status == status::started);
+    expect(start(*second).status == status::started);
+
+    first.reset();
+    second.reset();
+    f.terminate_run_loop();
+    expect(f.iokit.closes == 2);
+  };
 
   "a subscription owns all its handlers and delivery continues after an exception"_test = [] {
     notification<bool> callback_error;

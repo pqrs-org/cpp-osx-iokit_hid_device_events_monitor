@@ -12,7 +12,6 @@
 #include <pqrs/osx/iokit_hid_device_events_monitor.hpp>
 #include <pqrs/osx/iokit_hid_manager.hpp>
 #include <pqrs/osx/iokit_service_monitor.hpp>
-#include <pqrs/thread_wait.hpp>
 #include <pthread.h>
 #include <sstream>
 #include <string_view>
@@ -54,12 +53,11 @@ int main() {
   auto time_source = std::make_shared<pqrs::dispatcher::hardware_time_source>();
   auto dispatcher = std::make_shared<pqrs::dispatcher::dispatcher>(time_source,
                                                                    execute_with_autorelease_pool);
-  auto run_loop_thread = std::make_shared<pqrs::cf::run_loop_thread>(pqrs::cf::run_loop_thread::failure_policy::abort,
-                                                                     execute_with_autorelease_pool);
+  using monitor = pqrs::osx::iokit_hid_device_events_monitor;
+  monitor::initialize_shared_run_loop_thread(pqrs::cf::run_loop_thread::failure_policy::abort);
   pqrs::osx::iokit_service_monitor::initialize_shared_run_loop_thread(
       pqrs::cf::run_loop_thread::failure_policy::abort);
 
-  using monitor = pqrs::osx::iokit_hid_device_events_monitor;
   struct monitored_device final {
     pqrs::not_null_shared_ptr_t<monitor> monitor_instance;
     pqrs::signal_slot::scoped_connection subscription;
@@ -80,7 +78,7 @@ int main() {
           pqrs::hid::usage::generic_desktop::pointer),
   };
 
-  auto on_device_matched = [dispatcher, run_loop_thread, &monitors](auto registry_entry_id, const auto& device_ptr) {
+  auto on_device_matched = [dispatcher, &monitors](auto registry_entry_id, const auto& device_ptr) {
     if (!device_ptr) {
       return;
     }
@@ -101,7 +99,6 @@ int main() {
 
     auto m = std::make_shared<monitor>(
         dispatcher,
-        run_loop_thread,
         *device_ptr,
         // The default observes input values only. Set both observation flags
         // to true to receive both input_values_arrived and input_report_arrived.
@@ -171,7 +168,7 @@ int main() {
                                                         std::move(callbacks));
   if (!hid_manager) {
     std::cerr << "Failed to create the HID manager." << std::endl;
-    run_loop_thread->terminate();
+    monitor::terminate_shared_run_loop_thread();
     dispatcher->terminate();
     pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
     return EXIT_FAILURE;
@@ -180,7 +177,7 @@ int main() {
   if (!hid_manager->async_start()) {
     std::cerr << "Failed to submit the HID manager start request." << std::endl;
     hid_manager.reset();
-    run_loop_thread->terminate();
+    monitor::terminate_shared_run_loop_thread();
     dispatcher->terminate();
     pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
     return EXIT_FAILURE;
@@ -222,15 +219,7 @@ int main() {
   }
   monitors.clear();
 
-  if (!shutdowns_succeeded) {
-    // Let cleanup-only requests and monitor destruction reach the device run loop.
-    auto drained = pqrs::make_thread_wait();
-    run_loop_thread->enqueue(^{ drained->notify(); });
-    drained->wait_notice();
-  }
-
-  run_loop_thread->terminate();
-  run_loop_thread = nullptr;
+  monitor::terminate_shared_run_loop_thread();
 
   dispatcher->terminate();
   dispatcher = nullptr;
