@@ -174,15 +174,6 @@ int main() {
     return EXIT_FAILURE;
   }
 
-  if (!hid_manager->async_start()) {
-    std::cerr << "Failed to submit the HID manager start request." << std::endl;
-    hid_manager.reset();
-    monitor::terminate_shared_run_loop_thread();
-    dispatcher->terminate();
-    pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
-    return EXIT_FAILURE;
-  }
-
   // ============================================================
 
   int received_signal = 0;
