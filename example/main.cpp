@@ -94,20 +94,20 @@ int main() {
     }
 
     monitors.erase(registry_entry_id);
-    auto m = std::make_unique<monitor>(
-        dispatcher,
-        *device_ptr,
+    auto m = monitor::make({
+        .dispatcher = dispatcher,
+        .device = *device_ptr,
         // The default observes input values only. Set both observation flags
         // to true to receive both input_values_arrived and input_report_arrived.
         // Set observe_input_values to false for input reports only.
-        monitor::parameters{
+        .options = {
             .observe_input_values = true,
             .observe_input_reports = true,
             .input_report_filter = [](auto report_id, auto) {
               return report_id == 1;
             },
         },
-        monitor::handlers{
+        .handlers = {
             .started = [registry_entry_id](const auto& event) {
               std::cout << "started " << registry_entry_id
                         << " connection:" << event.opened.id
@@ -141,7 +141,12 @@ int main() {
             .error_occurred = [](const auto& error) {
               std::cerr << "error_occurred " << error.message() << " " << error.code << std::endl;
             },
-        });
+        },
+    });
+    if (!m) {
+      std::cerr << "Failed to create HID input monitor for " << registry_entry_id << std::endl;
+      return;
+    }
     monitors.insert_or_assign(registry_entry_id, std::move(m));
   };
 
@@ -156,9 +161,11 @@ int main() {
       },
   };
 
-  auto hid_manager = pqrs::osx::iokit_hid_manager::make(dispatcher,
-                                                        matching_dictionaries,
-                                                        std::move(callbacks));
+  auto hid_manager = pqrs::osx::iokit_hid_manager::make({
+      .dispatcher = dispatcher,
+      .matching_dictionaries = matching_dictionaries,
+      .handlers = std::move(callbacks),
+  });
   if (!hid_manager) {
     std::cerr << "Failed to create the HID manager." << std::endl;
     monitor::terminate_shared_run_loop_thread();

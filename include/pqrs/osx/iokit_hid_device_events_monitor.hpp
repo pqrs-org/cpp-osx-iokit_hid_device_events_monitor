@@ -138,8 +138,8 @@ private:
   struct delivery;
   class run_loop_state;
 
-  std::shared_ptr<delivery> delivery_;
-  std::shared_ptr<run_loop_state> run_loop_state_;
+  std::unique_ptr<delivery> delivery_;
+  std::unique_ptr<run_loop_state> run_loop_state_;
 
 public:
   struct handlers final {
@@ -151,6 +151,14 @@ public:
     std::function<void(const input_values&)> input_values_arrived{};
     std::function<void(const input_report&)> input_report_arrived{};
     std::function<void(const error_event&)> error_occurred{};
+  };
+
+  struct make_parameters final {
+    std::weak_ptr<pqrs::dispatcher::dispatcher> dispatcher;
+    // Borrowed by make; a successful monitor retains the device.
+    IOHIDDeviceRef _Nullable device{nullptr};
+    parameters options{};
+    iokit_hid_device_events_monitor::handlers handlers{};
   };
 
   // The dispatcher invokes handlers. Omitted handlers are ignored.
@@ -169,29 +177,24 @@ public:
   static void initialize_shared_run_loop_thread(cf::run_loop_thread::failure_policy failure_policy);
   static void terminate_shared_run_loop_thread();
 
-  // Observation starts automatically. Pass handlers here to receive the first
-  // notification even when construction happens outside the dispatcher.
-  // Open options stay fixed for this instance; destroy it before opening the
-  // same device with a new monitor or mode.
-  iokit_hid_device_events_monitor(std::weak_ptr<dispatcher::dispatcher> dispatcher,
-                                  IOHIDDeviceRef device);
-  iokit_hid_device_events_monitor(std::weak_ptr<dispatcher::dispatcher> dispatcher,
-                                  IOHIDDeviceRef device,
-                                  const parameters& parameters);
-  iokit_hid_device_events_monitor(std::weak_ptr<dispatcher::dispatcher> dispatcher,
-                                  IOHIDDeviceRef device,
-                                  const parameters& parameters,
-                                  handlers callbacks);
+  // Observation starts automatically after installing handlers. They may run
+  // before make returns; create and assign on the dispatcher when a handler
+  // needs to reference the owning variable. Open options stay fixed for this
+  // instance; destroy it before opening the same device with a new monitor.
+  // Returns nullptr for a null device or an unavailable dispatcher/shared run
+  // loop. Native setup errors are reported through handlers. C++ allocation
+  // and callback-copy failures can still throw.
+  [[nodiscard]] static std::unique_ptr<iokit_hid_device_events_monitor> make(make_parameters parameters);
 
   // Cancels queued notifications and waits for native cleanup (best-effort
   // IOHIDDeviceClose, queue release, and callback unregistration) to finish.
   // Input release/handoff belongs to the owner; destruction does not wait for
   // queued dispatcher notifications. An already running handler finishes
-  // before destruction returns, except when it destroys this monitor itself.
-  // Handler and native callback captures are released before returning; when
-  // a handler destroys the monitor, its emission retains them until it returns.
-  // Destruction on the HID run loop aborts. Native callbacks must not wait
-  // for the destroying thread.
+  // before destruction returns. Handler and native callback captures are
+  // released before returning. Destruction on the HID run loop or from one
+  // of this monitor's notification handlers aborts. A handler can enqueue
+  // destruction on the dispatcher to run after it returns. Native callbacks
+  // must not wait for the destroying thread.
   ~iokit_hid_device_events_monitor();
 
   // A snapshot of the current mode. Use the connection carried by an event
@@ -199,6 +202,10 @@ public:
   [[nodiscard]] bool seized() const noexcept;
 
   [[nodiscard]] bool dispatcher_thread() const;
+
+private:
+  iokit_hid_device_events_monitor(std::unique_ptr<delivery> delivery,
+                                  std::unique_ptr<run_loop_state> run_loop_state) noexcept;
 };
 } // namespace pqrs::osx
 

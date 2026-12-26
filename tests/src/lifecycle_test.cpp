@@ -12,10 +12,12 @@ extern char** environ;
 #include <functional>
 #include <future>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <unistd.h>
 #include <utility>
+#include <vector>
 
 namespace {
 using namespace std::chrono_literals;
@@ -36,6 +38,7 @@ struct fake_iokit final {
   std::atomic<IOOptionBits> last_close_options{kIOHIDOptionsTypeNone};
   std::function<void()> on_open;
   std::function<void()> on_close;
+  std::function<void()> on_queue_read;
   IOHIDCallback removal_callback{nullptr};
   void* removal_context{nullptr};
   IOHIDCallback values_callback{nullptr};
@@ -162,6 +165,9 @@ IOHIDValueRef fake_queue_next(IOHIDQueueRef, CFTimeInterval) {
   }
   --backend->values_remaining;
   ++backend->queue_reads;
+  if (backend->on_queue_read) {
+    backend->on_queue_read();
+  }
   return reinterpret_cast<IOHIDValueRef>(const_cast<void*>(CFRetain(CFSTR("mock value"))));
 }
 } // namespace
@@ -241,7 +247,12 @@ public:
 
   auto make_monitor(monitor::parameters parameters = {.open_retry_interval = 0ms, .observe_input_values = false}, monitor::handlers callbacks = {}) const {
     auto device = reinterpret_cast<IOHIDDeviceRef>(const_cast<void*>(static_cast<const void*>(CFSTR("mock device"))));
-    return std::make_unique<monitor>(dispatcher, device, parameters, std::move(callbacks));
+    return monitor::make({
+        .dispatcher = dispatcher,
+        .device = device,
+        .options = std::move(parameters),
+        .handlers = std::move(callbacks),
+    });
   }
 
   void sync_run_loop() const {
@@ -310,17 +321,105 @@ struct captured_resource final {
 int main(int argc, char** argv) {
   if (argc == 2) {
     fixture f;
-    auto m = f.make_monitor();
-    f.sync_run_loop();
-    auto pointer = m.release();
-    f.run_loop->enqueue(^{ delete pointer; });
-    f.sync_run_loop();
+    std::unique_ptr<monitor> m;
+    pqrs::signal_slot::scoped_connection subscription;
+    std::promise<void> done;
+    auto completed = done.get_future();
+    if (std::string_view(argv[1]) == "--native-destruction") {
+      m = f.make_monitor();
+      f.sync_run_loop();
+      auto pointer = m.release();
+      auto completion = &done;
+      f.run_loop->enqueue(^{ delete pointer; completion->set_value(); });
+    } else {
+      f.dispatcher_probe_sync([&](auto& probe) {
+        auto created = std::make_shared<std::promise<void>>();
+        probe.enqueue_to_dispatcher([&, created] {
+          if (std::string_view(argv[1]) == "--initial-destruction") {
+            m = f.make_monitor({.observe_input_values = false}, {.started = [&](const auto&) {
+                                 m.reset();
+                                 done.set_value();
+                               }});
+          } else {
+            m = f.make_monitor({.observe_input_values = false, .observe_input_reports = true});
+            subscription = m->connect({.input_report_arrived = [&](const auto&) {
+              m.reset();
+              done.set_value();
+            }});
+          }
+          created->set_value();
+        });
+        wait(created->get_future());
+      });
+      if (std::string_view(argv[1]) != "--initial-destruction") {
+        f.sync_run_loop();
+        f.run_loop->enqueue(^{ backend->report(1); });
+      }
+    }
+    // A hang must fail the subprocess test rather than look like the expected abort.
+    if (completed.wait_for(5s) != std::future_status::ready) {
+      std::_Exit(2);
+    }
     return 1;
   }
   using namespace boost::ut;
   using namespace boost::ut::literals;
 
-  "destruction releases all callback captures while native cleanup still retains its state"_test = [] {
+  "make rejects an uninitialized or stopped shared run loop"_test = [] {
+    auto clock = std::make_shared<pqrs::dispatcher::hardware_time_source>();
+    auto dispatcher = std::make_shared<pqrs::dispatcher::dispatcher>(clock);
+    auto device = reinterpret_cast<IOHIDDeviceRef>(const_cast<void*>(static_cast<const void*>(CFSTR("mock device"))));
+    expect(!monitor::make({
+        .dispatcher = dispatcher,
+        .device = device,
+    }));
+    dispatcher->terminate();
+    fixture f;
+    f.terminate_run_loop();
+    expect(!f.make_monitor());
+    expect(f.iokit.opens == 0);
+  };
+
+  "make rejects a null device and an expired dispatcher without native setup"_test = [] {
+    fixture f;
+    auto device = reinterpret_cast<IOHIDDeviceRef>(const_cast<void*>(static_cast<const void*>(CFSTR("mock device"))));
+    expect(!monitor::make({.dispatcher = f.dispatcher}));
+    expect(!monitor::make({.device = device}));
+    expect(f.iokit.opens == 0);
+    expect(f.iokit.schedules == 0);
+  };
+
+  "make unwinds dispatcher and run loop ownership when copying a native filter throws"_test = [] {
+    struct throwing_filter {
+      throwing_filter() = default;
+      throwing_filter(const throwing_filter&) { throw std::runtime_error("filter copy failed"); }
+      throwing_filter(throwing_filter&&) = default;
+      bool operator()(uint32_t, std::span<const uint8_t>) const { return true; }
+    };
+    fixture f;
+    monitor::parameters options;
+    options.input_report_filter = throwing_filter{};
+    auto capture = std::make_shared<int>(42);
+    std::weak_ptr<int> weak = capture;
+    expect(throws<std::runtime_error>([&] {
+      auto device = reinterpret_cast<IOHIDDeviceRef>(const_cast<void*>(static_cast<const void*>(CFSTR("mock device"))));
+      (void)monitor::make({
+          .dispatcher = f.dispatcher,
+          .device = device,
+          .options = std::move(options),
+          .handlers = {.started = [capture = std::move(capture)](const auto&) {}},
+      });
+    }));
+    expect(weak.expired());
+    expect(f.iokit.opens == 0);
+    expect(f.iokit.schedules == 0);
+    auto m = f.make_monitor();
+    expect(static_cast<bool>(m));
+    f.sync_run_loop();
+    expect(f.iokit.opens == 1);
+  };
+
+  "destruction releases all captures even before the native cleanup block returns"_test = [] {
     for (const bool on_dispatcher : {false, true}) {
       fixture f;
       auto owner = std::make_unique<int>(0);
@@ -368,48 +467,42 @@ int main(int argc, char** argv) {
     }
   };
 
-  "self destruction retains native captures until the handler returns including on exceptions"_test = [] {
-    for (const bool throws_after_destruction : {false, true}) {
-      std::atomic<int> errors{0};
-      fixture f([&errors](const auto& work) {
-        try {
-          work();
-        } catch (const std::runtime_error&) {
-          ++errors;
-        }
-      });
-      auto owner = std::make_unique<int>(0);
-      std::atomic<bool> initial_destroyed{false};
-      std::atomic<bool> native_destroyed{false};
-      std::unique_ptr<monitor> m;
+  "delivery continues after subscriber exceptions and rethrows the first one"_test = [] {
+    std::vector<std::string> reported;
+    fixture f([&](const auto& work) {
+      try {
+        work();
+      } catch (const std::runtime_error& error) {
+        reported.emplace_back(error.what());
+      }
+    });
+    std::vector<int> calls;
+    std::unique_ptr<monitor> m;
+    pqrs::signal_slot::scoped_connection second;
+    pqrs::signal_slot::scoped_connection third;
+    f.dispatcher_probe_sync([&](auto& probe) {
       auto done = std::make_shared<std::promise<void>>();
-      f.dispatcher_probe_sync([&](auto& probe) {
-        probe.enqueue_to_dispatcher([&] {
-          auto initial = std::make_shared<captured_resource>(owner.get(), &initial_destroyed);
-          auto native = std::make_shared<captured_resource>(owner.get(), &native_destroyed);
-          auto borrowed = native.get();
-          m = f.make_monitor({.observe_input_values = false, .can_open = [native](auto) {
-                                return true;
-                              }},
-                             {.started = [&, initial, borrowed](const auto&) {
-                               m.reset();
-                               expect(!initial_destroyed.load());
-                               expect(!native_destroyed.load());
-                               expect(borrowed->owner == owner.get());
-                               done->set_value();
-                               if (throws_after_destruction) {
-                                 throw std::runtime_error("handler failed after destroying its monitor");
-                               }
-                             }});
-        });
-        wait(done->get_future());
+      probe.enqueue_to_dispatcher([&m, &second, &third, &calls, &f, done] {
+        m = f.make_monitor({}, {.started = [&](const auto&) {
+                             calls.push_back(1);
+                             throw std::runtime_error("first handler failed");
+                           }});
+        second = m->connect({.started = [&](const auto&) {
+          calls.push_back(2);
+          throw std::runtime_error("second handler failed");
+        }});
+        third = m->connect({.started = [&](const auto&) {
+          calls.push_back(3);
+        }});
+        done->set_value();
       });
-      f.sync_dispatcher();
-      expect(initial_destroyed.load());
-      expect(native_destroyed.load());
-      expect(*owner == 2);
-      expect(errors == (throws_after_destruction ? 1 : 0));
-    }
+      wait(done->get_future());
+    });
+    f.sync_run_loop();
+    f.sync_dispatcher();
+    expect(calls == std::vector<int>{1, 2, 3});
+    expect(reported == std::vector<std::string>{"first handler failed"});
+    m.reset();
   };
 
   "construction starts observation and destruction completes native cleanup"_test = [] {
@@ -435,8 +528,11 @@ int main(int argc, char** argv) {
     fixture f;
     auto device = pqrs::cf::adopt_cf_ptr(CFStringCreateMutable(kCFAllocatorDefault, 0));
     CFStringAppendCString(*device, "owned mock device", kCFStringEncodingUTF8);
-    auto m = std::make_unique<monitor>(f.dispatcher, reinterpret_cast<IOHIDDeviceRef>(*device),
-                                       monitor::parameters{.observe_input_values = false});
+    auto m = monitor::make({
+        .dispatcher = f.dispatcher,
+        .device = reinterpret_cast<IOHIDDeviceRef>(*device),
+        .options = monitor::parameters{.observe_input_values = false},
+    });
     f.sync_run_loop();
     m.reset();
     expect(CFGetRetainCount(*device) == 1);
@@ -674,6 +770,7 @@ int main(int argc, char** argv) {
     fixture f;
     f.dispatcher->terminate();
     auto m = f.make_monitor();
+    expect(!m);
     f.sync_run_loop();
     expect(f.iokit.opens == 0);
     expect(f.iokit.queue_creates == 0);
@@ -699,18 +796,18 @@ int main(int argc, char** argv) {
     });
   };
 
-  "an initial handler can destroy the public monitor safely"_test = [] {
+  "a notification handler can queue destruction after returning"_test = [] {
     fixture f;
     std::unique_ptr<monitor> m;
     auto done = std::make_shared<std::promise<void>>();
     f.dispatcher_probe_sync([&](auto& probe) {
       probe.enqueue_to_dispatcher([&] {
-        m = f.make_monitor({.observe_input_values = false}, {
-                                                                .started = [&](const auto&) {
-                                                                  m.reset();
-                                                                  done->set_value();
-                                                                },
-                                                            });
+        m = f.make_monitor({.observe_input_values = false}, {.started = [&](const auto&) {
+                             probe.enqueue_to_dispatcher([&m, done] {
+                               m.reset();
+                               done->set_value();
+                             });
+                           }});
       });
       wait(done->get_future());
     });
@@ -750,6 +847,43 @@ int main(int argc, char** argv) {
     expect(native_destroyed.load());
     expect(*owner == 2);
     expect(f.iokit.unschedules == 1);
+  };
+
+  "destruction rejects native continuations from a running value callback"_test = [] {
+    fixture f;
+    notification<monitor::started_event> started;
+    auto m = f.make_monitor({.open_options = kIOHIDOptionsTypeSeizeDevice}, {.started = started.callback()});
+    started.get();
+    auto entered = std::make_shared<std::promise<void>>();
+    auto release = std::make_shared<std::promise<void>>();
+    auto released = release->get_future().share();
+    f.iokit.on_queue_read = [&, entered, released] {
+      if (f.iokit.queue_reads == 1024) {
+        entered->set_value();
+        released.wait();
+      }
+    };
+    f.run_loop->enqueue(^{
+      backend->values_remaining = 2050;
+      backend->values_callback(backend->values_context, kIOReturnSuccess, nullptr);
+    });
+    wait(entered->get_future());
+    {
+      hid_monitor_test::completion_pause pause;
+      auto deleting = std::async(std::launch::async, [&] {
+        m.reset();
+      });
+      // The cleanup block is already queued behind the paused input callback.
+      pause.wait_until_waiting();
+      release->set_value();
+      wait(std::move(deleting));
+      expect(f.iokit.queue_reads == 1024);
+      expect(f.iokit.closes == 1);
+      expect(f.iokit.queue_unschedules == 1);
+    }
+    f.sync_run_loop();
+    f.sync_dispatcher();
+    expect(f.iokit.queue_reads == 1024);
   };
 
   "large value queues yield and drain without another native callback"_test = [] {
@@ -819,13 +953,15 @@ int main(int argc, char** argv) {
     expect(f.iokit.removal_callback == nullptr);
   };
 
-  "destruction on native run loop aborts"_test = [argv] {
-    pid_t child;
-    char* args[]{argv[0], const_cast<char*>("--native-destruction"), nullptr};
-    expect(posix_spawn(&child, argv[0], nullptr, nullptr, args, environ) == 0);
-    int result = 0;
-    expect(waitpid(child, &result, 0) == child);
-    expect(WIFSIGNALED(result));
-    expect(WTERMSIG(result) == SIGABRT);
+  "destruction on the native run loop or in notification handlers aborts"_test = [argv] {
+    for (auto mode : {"--native-destruction", "--initial-destruction", "--input-destruction"}) {
+      pid_t child;
+      char* args[]{argv[0], const_cast<char*>(mode), nullptr};
+      expect(posix_spawn(&child, argv[0], nullptr, nullptr, args, environ) == 0);
+      int result = 0;
+      expect(waitpid(child, &result, 0) == child);
+      expect(WIFSIGNALED(result));
+      expect(WTERMSIG(result) == SIGABRT);
+    }
   };
 }

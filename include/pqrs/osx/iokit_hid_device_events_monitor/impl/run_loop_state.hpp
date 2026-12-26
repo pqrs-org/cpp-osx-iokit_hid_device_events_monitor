@@ -6,6 +6,7 @@
 
 #include <IOKit/hid/IOHIDQueue.h>
 #include <atomic>
+#include <mutex>
 #include <pqrs/osx/iokit_hid_device.hpp>
 #include <pqrs/osx/iokit_hid_device_events_monitor/impl/delivery.hpp>
 #include <pqrs/osx/iokit_hid_device_events_monitor/impl/shared_run_loop_thread.hpp>
@@ -16,7 +17,7 @@ namespace pqrs::osx {
 // All IOKit resources and transitions belong to the device run loop. The
 // other threads only submit commands, deliver notifications, and acknowledge
 // the input delivered by the dispatcher.
-class iokit_hid_device_events_monitor::run_loop_state final : public std::enable_shared_from_this<run_loop_state> {
+class iokit_hid_device_events_monitor::run_loop_state final {
   enum class availability {
     available,
     removed,
@@ -26,11 +27,11 @@ public:
   run_loop_state(detail::iokit_hid_device_events_monitor_shared_run_loop_thread::lease run_loop_lease,
                  IOHIDDeviceRef device,
                  const parameters& options,
-                 std::shared_ptr<delivery> notifications)
+                 delivery& notifications)
       : run_loop_lease_(std::move(run_loop_lease)),
         device_(device),
         parameters_(options),
-        notifications_(std::move(notifications)) {
+        notifications_(notifications) {
     if (!run_loop_lease_) {
       std::abort();
     }
@@ -48,45 +49,55 @@ public:
   }
 
   void register_device() {
-    auto self = shared_from_this();
-    run_loop_lease_.thread()->enqueue(^{
-      if (self->notifications_->active) {
-        self->schedule_device();
-        self->try_start();
+    post_native([](run_loop_state& self) {
+      if (self.notifications_.active) {
+        self.schedule_device();
+        self.try_start();
       }
     });
   }
 
-  parameters dispose() {
+  void dispose() {
     auto thread = run_loop_lease_.thread();
     if (CFRunLoopGetCurrent() == thread->get_run_loop()) {
       std::abort();
     }
-    notifications_->active = false;
-    auto self = shared_from_this();
+    notifications_.active = false;
     auto done = make_thread_wait();
-    thread->enqueue(^{
-      self->finish_start();
-      self->discard_connection(true);
-      self->unschedule_device();
-      // Retire native ownership before notifying the destructor. The queued
-      // block may retain this state briefly after the wait has been released.
-      self->device_ = iokit_hid_device(nullptr);
-      std::vector<uint8_t>().swap(self->report_buffer_);
-      done->notify();
-    });
+    auto self = this;
+    {
+      // Every accepted native continuation precedes cleanup. A running callback
+      // cannot append more work behind cleanup after this gate has closed.
+      std::lock_guard lock(submission_mutex_);
+      accepting_work_ = false;
+      thread->enqueue(^{
+        self->finish_start();
+        self->discard_connection(true);
+        self->unschedule_device();
+        // No access to self after notifying: destruction may finish immediately.
+        done->notify();
+      });
+    }
     done->wait_notice();
-    // Native callbacks cannot use these captures after cleanup. Transfer them
-    // to the destructor rather than leaving them in a queued block's state.
-    return std::exchange(parameters_, parameters{});
   }
 
 private:
+  template <typename Function>
+  bool post_native(Function function) {
+    std::lock_guard lock(submission_mutex_);
+    if (!accepting_work_) {
+      return false;
+    }
+    auto self = this;
+    run_loop_lease_.thread()->enqueue(^{ function(*self); });
+    return true;
+  }
+
   void schedule_device();
   void unschedule_device();
 
   [[nodiscard]] bool can_start() const {
-    return notifications_->active && starting_ && availability_ == availability::available;
+    return notifications_.active && starting_ && availability_ == availability::available;
   }
 
   void finish_start() {
@@ -102,13 +113,12 @@ private:
   }
 
   void schedule_retry(std::chrono::milliseconds interval) {
-    auto weak = weak_from_this();
+    auto self = this;
     auto fire_at = CFAbsoluteTimeGetCurrent() + std::chrono::duration<double>(interval).count();
     retry_timer_ = cf::adopt_cf_ptr(CFRunLoopTimerCreateWithHandler(
         kCFAllocatorDefault, fire_at, 0, 0, 0, ^(CFRunLoopTimerRef timer) {
-          if (auto self = weak.lock(); self && self->retry_timer_ &&
-                                       *self->retry_timer_ == timer &&
-                                       self->can_start()) {
+          if (self->retry_timer_ && *self->retry_timer_ == timer &&
+              self->can_start()) {
             self->cancel_retry();
             self->try_start();
           }
@@ -123,17 +133,17 @@ private:
   [[nodiscard]] bool watch_dispatcher() {
     // Poll while the native device is seized, even before publication.
     // Reuse the timer for bounded close retries after an input overrun.
-    auto weak = weak_from_this();
+    auto self = this;
     dispatcher_watch_timer_ = cf::adopt_cf_ptr(CFRunLoopTimerCreateWithHandler(
         kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + dispatcher_watch_interval_, dispatcher_watch_interval_, 0, 0,
         ^(CFRunLoopTimerRef) {
-          if (auto self = weak.lock(); self && self->notifications_->active && self->native_open_options()) {
+          if (self->notifications_.active && self->native_open_options()) {
             if (self->automatic_release_) {
               // A release with zero attempts is already queued by the input path.
               if (self->automatic_release_->attempts > 0) {
                 self->try_automatic_release();
               }
-            } else if (!self->notifications_->can_deliver()) {
+            } else if (!self->notifications_.can_deliver()) {
               self->automatic_release_ = {stop_reason::requested, 0};
               self->try_automatic_release();
             }
@@ -158,7 +168,7 @@ private:
       return;
     }
 
-    if (!notifications_->can_deliver()) {
+    if (!notifications_.can_deliver()) {
       schedule_release_after_delivery_failure();
       finish_start();
       return;
@@ -213,7 +223,7 @@ private:
       return;
     }
 
-    if (!notifications_->can_deliver()) {
+    if (!notifications_.can_deliver()) {
       pause_values_queue();
       release_values_queue();
       finish_start();
@@ -279,8 +289,8 @@ private:
       }
     }
     connection_ = connection{++last_connection_id_, start.open_options};
-    notifications_->seized = connection_->seized();
-    if (!notifications_->post([event = started_event{*connection_}](delivery& output) {
+    notifications_.seized = connection_->seized();
+    if (!notifications_.post([event = started_event{*connection_}](delivery& output) {
           output.started(event);
         })) {
       // The dispatcher may have stopped while IOKit was opening the device.
@@ -299,19 +309,17 @@ private:
   }
 
   void schedule_automatic_release(stop_reason reason) {
-    if (!connection_ || !notifications_->active || automatic_release_) {
+    if (!connection_ || !notifications_.active || automatic_release_) {
       return;
     }
 
     automatic_release_ = {reason, 0};
-    auto weak = weak_from_this();
     auto id = connection_->id;
     // Close outside the IOKit input callback. Subsequent attempts use the
     // dispatcher watch timer instead of retrying on every rejected input.
-    run_loop_lease_.thread()->enqueue(^{
-      if (auto self = weak.lock(); self && self->notifications_->active &&
-                                   self->connection_ && self->connection_->id == id) {
-        self->try_automatic_release();
+    post_native([id](run_loop_state& self) {
+      if (self.notifications_.active && self.connection_ && self.connection_->id == id) {
+        self.try_automatic_release();
       }
     });
   }
@@ -360,8 +368,8 @@ private:
     unannounced_open_options_.reset();
     automatic_release_.reset();
     if (auto closed = std::exchange(connection_, std::nullopt)) {
-      notifications_->seized = false;
-      notifications_->post([event = stopped_event{*closed, reason}](delivery& output) {
+      notifications_.seized = false;
+      notifications_.post([event = stopped_event{*closed, reason}](delivery& output) {
         output.stopped(event);
       });
     }
@@ -384,7 +392,7 @@ private:
     availability_ = availability::removed;
     discard_connection(attempt_close);
     unschedule_device();
-    notifications_->post([](delivery& output) {
+    notifications_.post([](delivery& output) {
       output.device_removed();
     });
     finish_start();
@@ -419,7 +427,7 @@ private:
   }
 
   bool publish_error(error_event error) {
-    return notifications_->post([error](delivery& output) {
+    return notifications_.post([error](delivery& output) {
       output.error_occurred(error);
     });
   }
@@ -446,9 +454,11 @@ private:
   void post_report_error(error_event error);
 
   detail::iokit_hid_device_events_monitor_shared_run_loop_thread::lease run_loop_lease_;
+  std::mutex submission_mutex_;
+  bool accepting_work_{true};
   iokit_hid_device device_;
   parameters parameters_;
-  std::shared_ptr<delivery> notifications_;
+  delivery& notifications_;
   std::vector<uint8_t> report_buffer_;
   bool report_buffer_size_exceeded_{false};
 

@@ -5,10 +5,13 @@
 #include <mutex>
 #include <pqrs/cf/run_loop_thread.hpp>
 #include <pqrs/thread_wait.hpp>
+#include <stdexcept>
 #include <utility>
 
 namespace hid_monitor_test {
 struct completion_gate final {
+  std::promise<void> waiting;
+  std::shared_future<void> waited{waiting.get_future()};
   std::promise<void> release;
   std::shared_future<void> released{release.get_future()};
 };
@@ -35,6 +38,12 @@ public:
     gate_->release.set_value();
   }
 
+  void wait_until_waiting() const {
+    if (gate_->waited.wait_for(std::chrono::seconds(5)) != std::future_status::ready) {
+      throw std::runtime_error("native cleanup wait did not begin");
+    }
+  }
+
   completion_pause(const completion_pause&) = delete;
   completion_pause& operator=(const completion_pause&) = delete;
 
@@ -45,6 +54,13 @@ private:
 class completion_wait final {
 public:
   void wait_notice() {
+    auto gate = [] {
+      std::lock_guard lock(completion_gate_mutex);
+      return next_completion_gate;
+    }();
+    if (gate) {
+      gate->waiting.set_value();
+    }
     wait_->wait_notice();
   }
 

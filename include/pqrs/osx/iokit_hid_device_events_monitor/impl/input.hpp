@@ -73,7 +73,7 @@ inline void iokit_hid_device_events_monitor::run_loop_state::release_values_queu
 }
 
 inline void iokit_hid_device_events_monitor::run_loop_state::drain_values() {
-  if (!connection_ || !values_queue_ || !notifications_->active || automatic_release_) {
+  if (!connection_ || !values_queue_ || !notifications_.active || automatic_release_) {
     return;
   }
 
@@ -106,12 +106,11 @@ inline void iokit_hid_device_events_monitor::run_loop_state::drain_values() {
   }
   if (batch_full && !drain_scheduled_) {
     drain_scheduled_ = true;
-    auto weak = weak_from_this();
     auto id = connection_->id;
-    run_loop_lease_.thread()->enqueue(^{
-      if (auto self = weak.lock(); self && self->connection_ && self->connection_->id == id) {
-        self->drain_scheduled_ = false;
-        self->drain_values();
+    post_native([id](run_loop_state& self) {
+      if (self.connection_ && self.connection_->id == id) {
+        self.drain_scheduled_ = false;
+        self.drain_values();
       }
     });
   }
@@ -138,20 +137,18 @@ inline bool iokit_hid_device_events_monitor::run_loop_state::can_queue_input(siz
 template <typename Function>
 inline void iokit_hid_device_events_monitor::run_loop_state::post_input(Function function, size_t input_bytes) {
   pending_input_bytes_ += input_bytes;
-  auto weak = weak_from_this();
+  // Destruction keeps native state alive until dispatcher detach has waited
+  // for running acknowledgements and canceled queued input.
+  auto self = this;
   auto sequence = queued_input_sequence_ + 1;
-  if (notifications_->post([weak, sequence, input_bytes, function = std::move(function)](delivery& output) {
+  if (notifications_.post([self, sequence, input_bytes, function = std::move(function)](delivery& output) {
         try {
           function(output);
         } catch (...) {
-          if (auto self = weak.lock()) {
-            self->input_delivered(sequence, input_bytes);
-          }
+          self->input_delivered(sequence, input_bytes);
           throw;
         }
-        if (auto self = weak.lock()) {
-          self->input_delivered(sequence, input_bytes);
-        }
+        self->input_delivered(sequence, input_bytes);
       })) {
     queued_input_sequence_ = sequence;
   } else {
@@ -182,7 +179,7 @@ inline void iokit_hid_device_events_monitor::run_loop_state::static_input_report
                                                                                           uint8_t* report,
                                                                                           CFIndex length) {
   auto self = static_cast<run_loop_state*>(context);
-  if (!self->connection_ || !self->notifications_->active || self->automatic_release_) {
+  if (!self->connection_ || !self->notifications_.active || self->automatic_release_) {
     return;
   }
   if (result != kIOReturnSuccess) {

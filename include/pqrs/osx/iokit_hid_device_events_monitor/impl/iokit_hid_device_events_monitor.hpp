@@ -16,30 +16,43 @@ inline void iokit_hid_device_events_monitor::terminate_shared_run_loop_thread() 
   detail::iokit_hid_device_events_monitor_shared_run_loop_thread::instance().terminate();
 }
 
-inline iokit_hid_device_events_monitor::iokit_hid_device_events_monitor(std::weak_ptr<dispatcher::dispatcher> dispatcher,
-                                                                        IOHIDDeviceRef device)
-    : iokit_hid_device_events_monitor(std::move(dispatcher), device, parameters{}) {
+inline std::unique_ptr<iokit_hid_device_events_monitor> iokit_hid_device_events_monitor::make(make_parameters parameters) {
+  if (!parameters.device) {
+    return nullptr;
+  }
+  auto dispatcher = parameters.dispatcher.lock();
+  if (!dispatcher) {
+    return nullptr;
+  }
+  auto lease = detail::iokit_hid_device_events_monitor_shared_run_loop_thread::instance().acquire();
+  if (!lease) {
+    return nullptr;
+  }
+  auto delivery = std::make_unique<iokit_hid_device_events_monitor::delivery>(dispatcher);
+  if (!delivery->attached()) {
+    return nullptr;
+  }
+  auto state = std::make_unique<run_loop_state>(std::move(lease), parameters.device, parameters.options, *delivery);
+  delivery->set_initial_callbacks(parameters.handlers);
+  auto monitor = std::unique_ptr<iokit_hid_device_events_monitor>(
+      new iokit_hid_device_events_monitor(std::move(delivery), std::move(state)));
+  monitor->run_loop_state_->register_device();
+  return monitor;
 }
 
-inline iokit_hid_device_events_monitor::iokit_hid_device_events_monitor(std::weak_ptr<dispatcher::dispatcher> dispatcher,
-                                                                        IOHIDDeviceRef device,
-                                                                        const parameters& parameters)
-    : iokit_hid_device_events_monitor(std::move(dispatcher), device, parameters, handlers{}) {
-}
-
-inline iokit_hid_device_events_monitor::iokit_hid_device_events_monitor(std::weak_ptr<dispatcher::dispatcher> dispatcher,
-                                                                        IOHIDDeviceRef device,
-                                                                        const parameters& parameters,
-                                                                        handlers callbacks)
-    : delivery_(std::make_shared<delivery>(std::move(dispatcher))),
-      run_loop_state_(std::make_shared<run_loop_state>(detail::iokit_hid_device_events_monitor_shared_run_loop_thread::instance().acquire(), device, parameters, delivery_)) {
-  delivery_->set_initial_callbacks(callbacks);
-  run_loop_state_->register_device();
+inline iokit_hid_device_events_monitor::iokit_hid_device_events_monitor(std::unique_ptr<delivery> delivery,
+                                                                        std::unique_ptr<run_loop_state> run_loop_state) noexcept
+    : delivery_(std::move(delivery)),
+      run_loop_state_(std::move(run_loop_state)) {
 }
 
 inline iokit_hid_device_events_monitor::~iokit_hid_device_events_monitor() {
-  auto native_callbacks = run_loop_state_->dispose();
-  delivery_->deactivate_and_detach(std::move(native_callbacks));
+  delivery_->abort_if_in_notification_callback();
+  run_loop_state_->dispose();
+  // Input acknowledgements and notification handlers can still borrow native
+  // state and callback captures. Detach and destroy delivery before that state.
+  delivery_.reset();
+  run_loop_state_.reset();
 }
 
 inline signal_slot::scoped_connection iokit_hid_device_events_monitor::connect(const handlers& callbacks) {
