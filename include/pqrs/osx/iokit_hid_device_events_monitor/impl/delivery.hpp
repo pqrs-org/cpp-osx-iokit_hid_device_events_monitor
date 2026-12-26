@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <exception>
+#include <optional>
 #include <pqrs/signal_slot/signal.hpp>
 #include <tuple>
 #include <utility>
@@ -27,6 +28,24 @@ struct iokit_hid_device_events_monitor::delivery final : dispatcher::dispatcher_
     detach_from_dispatcher();
   }
 
+  void deactivate_and_detach(parameters native_callbacks) {
+    active = false;
+    detach_from_dispatcher();
+    if (dispatcher_thread() && delivering_) {
+      // A handler may still borrow objects owned by native callback captures
+      // when it destroys the monitor. Keep them until that emission returns.
+      deferred_parameters_.emplace(std::move(native_callbacks));
+    }
+    // An emission retains its handlers until it returns. Outside an emission,
+    // this releases all captures synchronously, even if native cleanup still
+    // retains this delivery object.
+    notifications_.unsafe_disconnect_all_slots();
+  }
+
+  void set_initial_callbacks(handlers& callbacks) {
+    initial_subscription_ = connect(callbacks);
+  }
+
   [[nodiscard]] bool can_deliver() const {
     return active && attached();
   }
@@ -36,8 +55,8 @@ struct iokit_hid_device_events_monitor::delivery final : dispatcher::dispatcher_
     if (!active) {
       return false;
     }
-    // Keep the client attached until queued work releases its captures.
-    // Detaching earlier would destroy captures under the dispatcher lock.
+    // Keep delivery alive through queued work, including a handler that
+    // destroys the public monitor.
     return enqueue_to_dispatcher([self = shared_from_this(), function = std::move(function)] {
       if (self->active) {
         function(*self);
@@ -130,6 +149,21 @@ private:
                                     values_notification, report_notification, error_notification>;
 
   void deliver(const notification& event) {
+    struct delivery_guard final {
+      explicit delivery_guard(delivery& owner)
+          : owner(owner), previous(std::exchange(owner.delivering_, true)) {}
+
+      ~delivery_guard() {
+        owner.delivering_ = previous;
+        if (!previous) {
+          owner.deferred_parameters_.reset();
+        }
+      }
+
+      delivery& owner;
+      bool previous;
+    } guard(*this);
+
     std::exception_ptr first_error;
     notifications_(event, first_error);
     if (first_error) {
@@ -138,5 +172,11 @@ private:
   }
 
   signal_slot::signal<void(const notification&, std::exception_ptr&)> notifications_;
+  // Only the dispatcher accesses these while an emission is running.
+  bool delivering_{false};
+  std::optional<parameters> deferred_parameters_;
+  // In-flight delivery owns this object until its callback returns, including
+  // when that callback destroys the public monitor.
+  signal_slot::scoped_connection initial_subscription_;
 };
 } // namespace pqrs::osx

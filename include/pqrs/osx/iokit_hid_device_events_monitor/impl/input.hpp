@@ -163,15 +163,6 @@ inline void iokit_hid_device_events_monitor::run_loop_state::post_input(Function
 inline void iokit_hid_device_events_monitor::run_loop_state::input_delivered(uint64_t sequence, size_t input_bytes) {
   pending_input_bytes_ -= input_bytes;
   completed_input_sequence_ = sequence;
-  if (watching_stop_ && !stop_wakeup_pending_.exchange(true)) {
-    auto weak = weak_from_this();
-    run_loop_lease_.thread()->enqueue(^{
-      if (auto self = weak.lock()) {
-        self->stop_wakeup_pending_ = false;
-        self->try_pending_stop();
-      }
-    });
-  }
 }
 
 inline void iokit_hid_device_events_monitor::run_loop_state::static_values_callback(void* context, IOReturn result, void*) {

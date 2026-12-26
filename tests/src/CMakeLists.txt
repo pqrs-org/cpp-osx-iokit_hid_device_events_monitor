@@ -30,8 +30,8 @@ add_executable(
   ${AUTORELEASE_POOL_IMPL}
 )
 
-add_executable(request_generation_test request_generation_test.cpp ${AUTORELEASE_POOL_IMPL})
+add_executable(lifecycle_test lifecycle_test.cpp ${AUTORELEASE_POOL_IMPL})
 
-foreach(target IN ITEMS test request_generation_test)
+foreach(target IN ITEMS test lifecycle_test)
   target_link_libraries(${target} "-framework CoreFoundation" "-framework Foundation" "-framework IOKit")
 endforeach()

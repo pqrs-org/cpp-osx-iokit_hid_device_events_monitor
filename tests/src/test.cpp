@@ -71,24 +71,7 @@ int main() {
         });
     expect(!monitor->seized());
 
-    using submission = pqrs::osx::iokit_hid_device_events_monitor::submission_status;
-    expect(monitor->async_start(kIOHIDOptionsTypeNone, std::chrono::milliseconds(3000)) == submission::accepted);
-    expect(monitor->async_stop() == submission::accepted);
-    expect(!monitor->seized());
-
     monitor = nullptr;
-
-    {
-      auto wait = pqrs::make_thread_wait();
-
-      run_loop_thread->enqueue(^{
-        auto monitor = std::make_unique<monitor_type>(dispatcher, nullptr);
-        monitor = nullptr;
-        wait->notify();
-      });
-
-      wait->wait_notice();
-    }
 
     monitor_type::terminate_shared_run_loop_thread();
     run_loop_thread = nullptr;

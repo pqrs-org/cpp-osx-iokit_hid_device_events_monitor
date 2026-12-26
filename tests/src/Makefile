@@ -10,4 +10,4 @@ clean:
 
 run:
 	./build/test
-	./build/request_generation_test
+	./build/lifecycle_test

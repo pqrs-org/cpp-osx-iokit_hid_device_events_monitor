@@ -58,11 +58,7 @@ int main() {
   pqrs::osx::iokit_service_monitor::initialize_shared_run_loop_thread(
       pqrs::cf::run_loop_thread::failure_policy::abort);
 
-  struct monitored_device final {
-    pqrs::not_null_shared_ptr_t<monitor> monitor_instance;
-    pqrs::signal_slot::scoped_connection subscription;
-  };
-  std::unordered_map<pqrs::osx::iokit_registry_entry_id::value_t, monitored_device> monitors;
+  std::unordered_map<pqrs::osx::iokit_registry_entry_id::value_t, std::unique_ptr<monitor>> monitors;
 
   std::vector<pqrs::cf::cf_ptr<CFDictionaryRef>> matching_dictionaries{
       pqrs::osx::iokit_hid_manager::make_matching_dictionary(
@@ -97,7 +93,8 @@ int main() {
       std::cout << "  product_id:" << *product_id << std::endl;
     }
 
-    auto m = std::make_shared<monitor>(
+    monitors.erase(registry_entry_id);
+    auto m = std::make_unique<monitor>(
         dispatcher,
         *device_ptr,
         // The default observes input values only. Set both observation flags
@@ -109,47 +106,43 @@ int main() {
             .input_report_filter = [](auto report_id, auto) {
               return report_id == 1;
             },
-        });
-    auto subscription = m->connect({
-        .started = [registry_entry_id](const auto& event) {
-          std::cout << "started " << registry_entry_id
-                    << " connection:" << event.opened.id
-                    << " seized:" << event.opened.seized()
-                    << std::endl;
         },
-        .stopped = [registry_entry_id](const auto& event) {
-          std::cout << "stopped " << registry_entry_id
-                    << " connection:" << event.closed.id << std::endl;
-        },
-        .input_values_arrived = [](const auto& input) {
-          for (const auto& value_ptr : *input.values) {
-            if (auto e = IOHIDValueGetElement(*value_ptr)) {
-              std::cout << "value:"
-                        << IOHIDElementGetUsagePage(e) << "," << IOHIDElementGetUsage(e)
-                        << " " << IOHIDValueGetIntegerValue(*value_ptr)
-                        << " (" << CFGetRetainCount(*value_ptr) << ")"
+        monitor::handlers{
+            .started = [registry_entry_id](const auto& event) {
+              std::cout << "started " << registry_entry_id
+                        << " connection:" << event.opened.id
+                        << " seized:" << event.opened.seized()
+                        << std::endl;
+            },
+            .stopped = [registry_entry_id](const auto& event) {
+              std::cout << "stopped " << registry_entry_id
+                        << " connection:" << event.closed.id << std::endl;
+            },
+            .input_values_arrived = [](const auto& input) {
+              for (const auto& value_ptr : *input.values) {
+                if (auto e = IOHIDValueGetElement(*value_ptr)) {
+                  std::cout << "value:"
+                            << IOHIDElementGetUsagePage(e) << "," << IOHIDElementGetUsage(e)
+                            << " " << IOHIDValueGetIntegerValue(*value_ptr)
+                            << " (" << CFGetRetainCount(*value_ptr) << ")"
+                            << " seized:" << input.source.seized()
+                            << std::endl;
+                }
+              }
+            },
+            .input_report_arrived = [](const auto& input) {
+              std::cout << "input_report:"
+                        << input.report_id
+                        << " (" << input.report->size() << " bytes)"
+                        << " time_stamp:" << input.time_stamp
                         << " seized:" << input.source.seized()
                         << std::endl;
-            }
-          }
-        },
-        .input_report_arrived = [](const auto& input) {
-          std::cout << "input_report:"
-                    << input.report_id
-                    << " (" << input.report->size() << " bytes)"
-                    << " time_stamp:" << input.time_stamp
-                    << " seized:" << input.source.seized()
-                    << std::endl;
-        },
-        .error_occurred = [](const auto& error) {
-          std::cerr << "error_occurred " << error.message() << " " << error.code << std::endl;
-        },
-    });
-    monitors.insert_or_assign(registry_entry_id, monitored_device{m, std::move(subscription)});
-
-    if (m->async_start(kIOHIDOptionsTypeNone, std::chrono::milliseconds(3000)) != monitor::submission_status::accepted) {
-      std::cerr << "Failed to submit the start request for " << registry_entry_id << std::endl;
-    }
+            },
+            .error_occurred = [](const auto& error) {
+              std::cerr << "error_occurred " << error.message() << " " << error.code << std::endl;
+            },
+        });
+    monitors.insert_or_assign(registry_entry_id, std::move(m));
   };
 
   pqrs::osx::iokit_hid_manager::handlers callbacks{
@@ -188,26 +181,6 @@ int main() {
   // No callback can modify monitors after this returns.
   hid_manager = nullptr;
 
-  bool shutdowns_succeeded = true;
-  std::vector<std::pair<pqrs::osx::iokit_registry_entry_id::value_t, std::future<monitor::request_result>>> shutdowns;
-  for (const auto& [registry_entry_id, entry] : monitors) {
-    auto done = std::make_shared<std::promise<monitor::request_result>>();
-    const auto result = entry.monitor_instance->async_shutdown([done](const auto& result) {
-      done->set_value(result);
-    });
-    if (result == monitor::submission_status::accepted) {
-      shutdowns.emplace_back(registry_entry_id, done->get_future());
-    } else {
-      std::cerr << "Cannot wait for shutdown completion for " << registry_entry_id << std::endl;
-      shutdowns_succeeded = false;
-    }
-  }
-  for (auto& [registry_entry_id, shutdown] : shutdowns) {
-    if (auto result = shutdown.get(); result.error) {
-      std::cerr << "shutdown " << registry_entry_id << " " << result.error->message() << " " << result.error->code << std::endl;
-      shutdowns_succeeded = false;
-    }
-  }
   monitors.clear();
 
   monitor::terminate_shared_run_loop_thread();
@@ -218,5 +191,5 @@ int main() {
 
   std::cout << "finished" << std::endl;
 
-  return wait_error == 0 && shutdowns_succeeded ? EXIT_SUCCESS : EXIT_FAILURE;
+  return wait_error == 0 ? EXIT_SUCCESS : EXIT_FAILURE;
 }
