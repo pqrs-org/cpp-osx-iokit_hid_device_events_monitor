@@ -174,10 +174,6 @@ private:
     }
 
     const auto& start = parameters_;
-    if (start.open_retry_interval < std::chrono::milliseconds::zero()) {
-      report_failure({error_source::invalid_retry_interval, kIOReturnBadArgument});
-      return;
-    }
     auto device = device_.get_device();
     if (!device) {
       handle_removal(false);
@@ -287,7 +283,7 @@ private:
         return;
       }
     }
-    connection_ = connection{++last_connection_id_, start.open_options};
+    connection_ = connection{start.open_options};
     notifications_.seized = connection_->seized();
     if (!notifications_.post([event = started_event{*connection_}](delivery& output) {
           output.started(event);
@@ -313,11 +309,10 @@ private:
     }
 
     automatic_release_ = {reason, 0};
-    auto id = connection_->id;
     // Close outside the IOKit input callback. Subsequent attempts use the
     // dispatcher watch timer instead of retrying on every rejected input.
-    post_native([id](run_loop_state& self) {
-      if (self.notifications_.active && self.connection_ && self.connection_->id == id) {
+    post_native([](run_loop_state& self) {
+      if (self.notifications_.active && self.connection_) {
         self.try_automatic_release();
       }
     });
@@ -381,7 +376,7 @@ private:
       // close semantics, but always finish unregistering callbacks and queues.
       IOHIDDeviceClose(*device_.get_device(), *options);
     }
-    clear_connection(availability_ == availability::removed ? stop_reason::device_removal : stop_reason::shutdown);
+    clear_connection(availability_ == availability::removed ? stop_reason::device_removal : stop_reason::requested);
   }
 
   void handle_removal(bool attempt_close) {
@@ -498,7 +493,6 @@ private:
   std::optional<connection> connection_;
   // Native open options retained while rolling back an unpublished connection.
   std::optional<IOOptionBits> unannounced_open_options_;
-  uint64_t last_connection_id_{0};
   static constexpr size_t values_queue_capacity_ = 1024;
   static constexpr size_t maximum_pending_input_batches_ = 64;
   static constexpr size_t maximum_pending_input_bytes_ = 8 * 1024 * 1024;

@@ -10,6 +10,7 @@
 #include <IOKit/hidsystem/IOHIDLib.h>
 #include <chrono>
 #include <cstdint>
+#include <expected>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -27,8 +28,7 @@ namespace pqrs::osx {
 class iokit_hid_device_events_monitor final {
 public:
   struct connection final {
-    // Identifies the native open published by this monitor.
-    uint64_t id;
+    // Native open options carried by lifecycle and input events.
     IOOptionBits open_options;
 
     [[nodiscard]] bool seized() const noexcept {
@@ -43,7 +43,6 @@ public:
   enum class stop_reason {
     requested,
     device_removal,
-    shutdown,
     input_overrun,
   };
 
@@ -53,7 +52,6 @@ public:
   };
 
   enum class error_source {
-    invalid_retry_interval,
     open_retry_timer,
     dispatcher_watch_timer,
     report_size_limit,
@@ -79,8 +77,6 @@ public:
 
     [[nodiscard]] std::string_view message() const noexcept {
       switch (source) {
-        case error_source::invalid_retry_interval:
-          return "Invalid HID open retry interval";
         case error_source::open_retry_timer:
           return "Create HID open retry timer";
         case error_source::dispatcher_watch_timer:
@@ -133,7 +129,8 @@ public:
   struct parameters final {
     IOOptionBits open_options{kIOHIDOptionsTypeNone};
     // Zero makes one attempt; a positive interval retries transient failures
-    // and can_open deferrals. A negative interval reports an error.
+    // and can_open deferrals. make() rejects a negative interval with
+    // make_error::invalid_retry_interval.
     std::chrono::milliseconds open_retry_interval{1000};
     bool observe_input_values{true};
     // A device declaring a larger report than the monitor's input byte budget
@@ -170,6 +167,27 @@ public:
     std::function<void(const error_event&)> error_occurred{};
   };
 
+  enum class make_error {
+    invalid_device,
+    invalid_retry_interval,
+    dispatcher_unavailable,
+    shared_run_loop_unavailable,
+  };
+
+  [[nodiscard]] static std::string_view make_error_message(make_error error) noexcept {
+    switch (error) {
+      case make_error::invalid_device:
+        return "HID device is null";
+      case make_error::invalid_retry_interval:
+        return "Invalid HID open retry interval";
+      case make_error::dispatcher_unavailable:
+        return "Dispatcher is unavailable";
+      case make_error::shared_run_loop_unavailable:
+        return "Shared HID device run loop is unavailable";
+    }
+    return "Unknown IOKit factory error";
+  }
+
   struct make_parameters final {
     std::weak_ptr<pqrs::dispatcher::dispatcher> dispatcher;
     // Borrowed by make; a successful monitor retains the device.
@@ -198,10 +216,11 @@ public:
   // before make returns; create and assign on the dispatcher when a handler
   // needs to reference the owning variable. Open options stay fixed for this
   // instance; destroy it before opening the same device with a new monitor.
-  // Returns nullptr for a null device or an unavailable dispatcher/shared run
-  // loop. Native setup errors are reported through handlers. C++ allocation
-  // and callback-copy failures can still throw.
-  [[nodiscard]] static std::unique_ptr<iokit_hid_device_events_monitor> make(make_parameters parameters);
+  // Returns an unexpected make_error for a null device, a negative retry
+  // interval, or an unavailable dispatcher/shared run loop. Native setup errors
+  // are reported through handlers. C++ allocation and callback-copy failures
+  // can still throw.
+  [[nodiscard]] static std::expected<std::unique_ptr<iokit_hid_device_events_monitor>, make_error> make(make_parameters parameters);
 
   // Cancels queued notifications and waits for native cleanup (best-effort
   // IOHIDDeviceClose, queue release, and callback unregistration) to finish.

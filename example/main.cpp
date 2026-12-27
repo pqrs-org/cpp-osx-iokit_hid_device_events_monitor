@@ -94,7 +94,7 @@ int main() {
     }
 
     monitors.erase(registry_entry_id);
-    auto m = monitor::make({
+    auto result = monitor::make({
         .dispatcher = dispatcher,
         .device = *device_ptr,
         // The default observes input values only. Set both observation flags
@@ -110,13 +110,11 @@ int main() {
         .handlers = {
             .started = [registry_entry_id](const auto& event) {
               std::cout << "started " << registry_entry_id
-                        << " connection:" << event.opened.id
                         << " seized:" << event.opened.seized()
                         << std::endl;
             },
-            .stopped = [registry_entry_id](const auto& event) {
-              std::cout << "stopped " << registry_entry_id
-                        << " connection:" << event.closed.id << std::endl;
+            .stopped = [registry_entry_id](const auto&) {
+              std::cout << "stopped " << registry_entry_id << std::endl;
             },
             .input_values_arrived = [](const auto& input) {
               for (const auto& value_ptr : *input.values) {
@@ -143,11 +141,12 @@ int main() {
             },
         },
     });
-    if (!m) {
-      std::cerr << "Failed to create HID input monitor for " << registry_entry_id << std::endl;
+    if (!result) {
+      std::cerr << "Failed to create HID input monitor for " << registry_entry_id << ": "
+                << monitor::make_error_message(result.error()) << std::endl;
       return;
     }
-    monitors.insert_or_assign(registry_entry_id, std::move(m));
+    monitors.insert_or_assign(registry_entry_id, std::move(*result));
   };
 
   pqrs::osx::iokit_hid_manager::handlers callbacks{
@@ -161,18 +160,21 @@ int main() {
       },
   };
 
-  auto hid_manager = pqrs::osx::iokit_hid_manager::make({
+  auto manager_result = pqrs::osx::iokit_hid_manager::make({
       .dispatcher = dispatcher,
       .matching_dictionaries = matching_dictionaries,
       .handlers = std::move(callbacks),
   });
-  if (!hid_manager) {
-    std::cerr << "Failed to create the HID manager." << std::endl;
+  if (!manager_result) {
+    std::cerr << "Failed to create the HID manager: "
+              << pqrs::osx::iokit_hid_manager::make_error_message(manager_result.error()) << std::endl;
     monitor::terminate_shared_run_loop_thread();
     dispatcher->terminate();
     pqrs::osx::iokit_service_monitor::terminate_shared_run_loop_thread();
     return EXIT_FAILURE;
   }
+
+  auto hid_manager = std::move(*manager_result);
 
   // ============================================================
 

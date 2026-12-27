@@ -235,6 +235,14 @@ struct notification final {
   T get() { return wait(std::move(future)); }
 };
 
+template <typename T, typename Error>
+void expect_make_error(std::expected<T, Error> result, Error error) {
+  boost::ut::expect(!result);
+  if (!result) {
+    boost::ut::expect(result.error() == error);
+  }
+}
+
 class fixture final {
 public:
   explicit fixture(pqrs::dispatcher::dispatcher::execution_wrapper wrapper = {})
@@ -260,7 +268,7 @@ public:
     run_loop.reset();
   }
 
-  auto make_monitor(monitor::parameters parameters = {.open_retry_interval = 0ms, .observe_input_values = false}, monitor::handlers callbacks = {}) const {
+  auto make_monitor_result(monitor::parameters parameters = {.open_retry_interval = 0ms, .observe_input_values = false}, monitor::handlers callbacks = {}) const {
     auto device = reinterpret_cast<IOHIDDeviceRef>(const_cast<void*>(static_cast<const void*>(CFSTR("mock device"))));
     return monitor::make({
         .dispatcher = dispatcher,
@@ -268,6 +276,10 @@ public:
         .options = std::move(parameters),
         .handlers = std::move(callbacks),
     });
+  }
+
+  auto make_monitor(monitor::parameters parameters = {.open_retry_interval = 0ms, .observe_input_values = false}, monitor::handlers callbacks = {}) const {
+    return make_monitor_result(std::move(parameters), std::move(callbacks)).value();
   }
 
   void sync_run_loop() const {
@@ -384,22 +396,23 @@ int main(int argc, char** argv) {
     auto clock = std::make_shared<pqrs::dispatcher::hardware_time_source>();
     auto dispatcher = std::make_shared<pqrs::dispatcher::dispatcher>(clock);
     auto device = reinterpret_cast<IOHIDDeviceRef>(const_cast<void*>(static_cast<const void*>(CFSTR("mock device"))));
-    expect(!monitor::make({
-        .dispatcher = dispatcher,
-        .device = device,
-    }));
+    expect_make_error(monitor::make({
+                          .dispatcher = dispatcher,
+                          .device = device,
+                      }),
+                      monitor::make_error::shared_run_loop_unavailable);
     dispatcher->terminate();
     fixture f;
     f.terminate_run_loop();
-    expect(!f.make_monitor());
+    expect_make_error(f.make_monitor_result(), monitor::make_error::shared_run_loop_unavailable);
     expect(f.iokit.opens == 0);
   };
 
   "make rejects a null device and an expired dispatcher without native setup"_test = [] {
     fixture f;
     auto device = reinterpret_cast<IOHIDDeviceRef>(const_cast<void*>(static_cast<const void*>(CFSTR("mock device"))));
-    expect(!monitor::make({.dispatcher = f.dispatcher}));
-    expect(!monitor::make({.device = device}));
+    expect_make_error(monitor::make({.dispatcher = f.dispatcher}), monitor::make_error::invalid_device);
+    expect_make_error(monitor::make({.device = device}), monitor::make_error::dispatcher_unavailable);
     expect(f.iokit.opens == 0);
     expect(f.iokit.schedules == 0);
   };
@@ -544,10 +557,11 @@ int main(int argc, char** argv) {
     auto device = pqrs::cf::adopt_cf_ptr(CFStringCreateMutable(kCFAllocatorDefault, 0));
     CFStringAppendCString(*device, "owned mock device", kCFStringEncodingUTF8);
     auto m = monitor::make({
-        .dispatcher = f.dispatcher,
-        .device = reinterpret_cast<IOHIDDeviceRef>(*device),
-        .options = monitor::parameters{.observe_input_values = false},
-    });
+                               .dispatcher = f.dispatcher,
+                               .device = reinterpret_cast<IOHIDDeviceRef>(*device),
+                               .options = monitor::parameters{.observe_input_values = false},
+                           })
+                 .value();
     f.sync_run_loop();
     m.reset();
     expect(CFGetRetainCount(*device) == 1);
@@ -724,15 +738,47 @@ int main(int argc, char** argv) {
     }
   };
 
-  "invalid retry interval and oversized reports fail before opening"_test = [] {
+  "make rejects negative retry intervals without native setup or notifications"_test = [] {
+    for (auto interval : {-1ms, std::chrono::milliseconds::min()}) {
+      fixture f;
+      int can_open_calls = 0;
+      int started_calls = 0;
+      int error_calls = 0;
+      auto native_capture = std::make_shared<int>(1);
+      auto handler_capture = std::make_shared<int>(2);
+      std::weak_ptr<int> weak_native = native_capture;
+      std::weak_ptr<int> weak_handler = handler_capture;
+      auto result = f.make_monitor_result({.open_retry_interval = interval,
+                                           .can_open = [capture = std::move(native_capture), &can_open_calls](auto) {
+                                             ++can_open_calls;
+                                             return true;
+                                           }},
+                                          {.started = [capture = std::move(handler_capture), &started_calls](const auto&) {
+                                             ++started_calls;
+                                           },
+                                           .error_occurred = [&](const auto&) {
+                                             ++error_calls;
+                                           }});
+      expect_make_error(std::move(result), monitor::make_error::invalid_retry_interval);
+      expect(monitor::make_error_message(monitor::make_error::invalid_retry_interval) == "Invalid HID open retry interval");
+      expect(weak_native.expired());
+      expect(weak_handler.expired());
+      f.sync_run_loop();
+      f.sync_dispatcher();
+      expect(can_open_calls == 0);
+      expect(started_calls == 0);
+      expect(error_calls == 0);
+      expect(f.iokit.schedules == 0);
+      expect(f.iokit.opens == 0);
+      expect(f.iokit.queue_creates == 0);
+    }
+  };
+
+  "oversized reports fail before opening"_test = [] {
     fixture f;
-    notification<monitor::error_event> interval;
-    auto m = f.make_monitor({.open_retry_interval = -1ms, .observe_input_values = false}, {.error_occurred = interval.callback()});
-    expect(interval.get().source == monitor::error_source::invalid_retry_interval);
-    m.reset();
     f.iokit.max_input_report_size = 9 * 1024 * 1024;
     notification<monitor::error_event> size;
-    m = f.make_monitor({.observe_input_values = false, .observe_input_reports = true}, {.error_occurred = size.callback()});
+    auto m = f.make_monitor({.observe_input_values = false, .observe_input_reports = true}, {.error_occurred = size.callback()});
     expect(size.get().source == monitor::error_source::report_size_limit);
     expect(f.iokit.opens == 0);
   };
@@ -883,8 +929,8 @@ int main(int argc, char** argv) {
   "a terminated dispatcher prevents opening"_test = [] {
     fixture f;
     f.dispatcher->terminate();
-    auto m = f.make_monitor();
-    expect(!m);
+    auto result = f.make_monitor_result();
+    expect_make_error(std::move(result), monitor::make_error::dispatcher_unavailable);
     f.sync_run_loop();
     expect(f.iokit.opens == 0);
     expect(f.iokit.queue_creates == 0);

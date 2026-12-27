@@ -16,21 +16,24 @@ inline void iokit_hid_device_events_monitor::terminate_shared_run_loop_thread() 
   detail::iokit_hid_device_events_monitor_shared_run_loop_thread::instance().terminate();
 }
 
-inline std::unique_ptr<iokit_hid_device_events_monitor> iokit_hid_device_events_monitor::make(make_parameters parameters) {
+inline std::expected<std::unique_ptr<iokit_hid_device_events_monitor>, iokit_hid_device_events_monitor::make_error> iokit_hid_device_events_monitor::make(make_parameters parameters) {
   if (!parameters.device) {
-    return nullptr;
+    return std::unexpected(make_error::invalid_device);
+  }
+  if (parameters.options.open_retry_interval < std::chrono::milliseconds::zero()) {
+    return std::unexpected(make_error::invalid_retry_interval);
   }
   auto dispatcher = parameters.dispatcher.lock();
   if (!dispatcher) {
-    return nullptr;
+    return std::unexpected(make_error::dispatcher_unavailable);
   }
   auto lease = detail::iokit_hid_device_events_monitor_shared_run_loop_thread::instance().acquire();
   if (!lease) {
-    return nullptr;
+    return std::unexpected(make_error::shared_run_loop_unavailable);
   }
   auto delivery = std::make_unique<iokit_hid_device_events_monitor::delivery>(dispatcher);
   if (!delivery->attached()) {
-    return nullptr;
+    return std::unexpected(make_error::dispatcher_unavailable);
   }
   auto state = std::make_unique<run_loop_state>(std::move(lease), parameters.device, parameters.options, *delivery);
   delivery->set_initial_callbacks(parameters.handlers);

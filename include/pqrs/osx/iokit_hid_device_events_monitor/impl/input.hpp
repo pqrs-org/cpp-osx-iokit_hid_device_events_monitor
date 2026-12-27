@@ -107,9 +107,8 @@ inline void iokit_hid_device_events_monitor::run_loop_state::drain_values() {
   }
   if (batch_full && !drain_scheduled_) {
     drain_scheduled_ = true;
-    auto id = connection_->id;
-    post_native([id](run_loop_state& self) {
-      if (self.connection_ && self.connection_->id == id) {
+    post_native([](run_loop_state& self) {
+      if (self.connection_) {
         self.drain_scheduled_ = false;
         self.drain_values();
       }
