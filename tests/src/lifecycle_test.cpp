@@ -2,6 +2,7 @@
 #include <sys/wait.h>
 extern char** environ;
 #include "completion_wait.hpp"
+#include "dispatcher_submission.hpp"
 #include <IOKit/IOKitLib.h>
 #include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/hid/IOHIDQueue.h>
@@ -204,9 +205,11 @@ IOHIDValueRef fake_queue_next(IOHIDQueueRef, CFTimeInterval) {
 #define IOHIDQueueStop fake_queue_stop
 #define IOHIDQueueCopyNextValueWithTimeout fake_queue_next
 #define IOHIDValueGetLength fake_value_length
+#define enqueue_to_dispatcher(...) ::hid_monitor_test::submit_to_dispatcher(*this, __VA_ARGS__)
 #define make_thread_wait make_hid_monitor_test_thread_wait
 #include <pqrs/osx/iokit_hid_device_events_monitor.hpp>
 #undef make_thread_wait
+#undef enqueue_to_dispatcher
 
 namespace {
 using monitor = pqrs::osx::iokit_hid_device_events_monitor;
@@ -786,6 +789,71 @@ int main(int argc, char** argv) {
     m.reset();
     expect(input.report->size() == 1_u);
     expect(input.report->front() == 42);
+  };
+
+  "completed input releases batch capacity including when handlers throw"_test = [] {
+    for (bool throw_from_handler : {false, true}) {
+      int errors = 0;
+      fixture f([&](const auto& work) {
+        try {
+          work();
+        } catch (const std::runtime_error&) {
+          ++errors;
+        }
+      });
+      int reports = 0;
+      notification<monitor::started_event> started;
+      auto m = f.make_monitor({.observe_input_values = false, .observe_input_reports = true},
+                              {.started = started.callback(), .input_report_arrived = [&](const auto&) {
+                                 ++reports;
+                                 if (throw_from_handler) {
+                                   throw std::runtime_error("input handler failed");
+                                 }
+                               }});
+      started.get();
+      // Each batch is below the pending limit, but the total exceeds it.
+      // Capacity must be reusable after normal and exceptional delivery.
+      for (int batch = 0; batch < 4; ++batch) {
+        f.run_loop->enqueue(^{
+          for (int i = 0; i < 32; ++i) {
+            backend->report(1);
+          }
+        });
+        f.sync_run_loop();
+        f.sync_dispatcher();
+      }
+      expect(reports == 128);
+      expect(errors == (throw_from_handler ? 128 : 0));
+      expect(f.iokit.closes == 0);
+      expect(f.iokit.native_open.load());
+      m.reset();
+      expect(f.iokit.closes == 1);
+    }
+  };
+
+  "rejected input submissions release batch capacity"_test = [] {
+    fixture f;
+    notification<monitor::started_event> started;
+    auto m = f.make_monitor({.observe_input_values = false, .observe_input_reports = true},
+                            {.started = started.callback()});
+    started.get();
+    {
+      hid_monitor_test::submission_rejection rejected;
+      f.run_loop->enqueue(^{
+        // Without rollback, rejected posts would reach the backlog limit and
+        // incorrectly trigger input-overrun cleanup on this observed device.
+        for (int i = 0; i < 128; ++i) {
+          backend->report(1);
+        }
+      });
+      f.sync_run_loop();
+      f.sync_run_loop();
+      expect(rejected.count() == 128_u);
+      expect(f.iokit.closes == 0);
+      expect(f.iokit.native_open.load());
+    }
+    m.reset();
+    expect(f.iokit.closes == 1);
   };
 
   "input overrun releases the device with bounded close retries"_test = [] {

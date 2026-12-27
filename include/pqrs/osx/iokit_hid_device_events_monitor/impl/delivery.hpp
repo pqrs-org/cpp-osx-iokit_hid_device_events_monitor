@@ -57,13 +57,7 @@ struct iokit_hid_device_events_monitor::delivery final : dispatcher::dispatcher_
       return {};
     }
 
-    auto stored = std::make_shared<handlers>();
-    stored->started.swap(callbacks.started);
-    stored->stopped.swap(callbacks.stopped);
-    stored->device_removed.swap(callbacks.device_removed);
-    stored->input_values_arrived.swap(callbacks.input_values_arrived);
-    stored->input_report_arrived.swap(callbacks.input_report_arrived);
-    stored->error_occurred.swap(callbacks.error_occurred);
+    auto stored = std::make_shared<handlers>(std::move(callbacks));
 
     if (!active) {
       return {};

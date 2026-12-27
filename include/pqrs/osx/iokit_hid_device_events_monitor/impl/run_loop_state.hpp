@@ -83,14 +83,13 @@ public:
 
 private:
   template <typename Function>
-  bool post_native(Function function) {
+  void post_native(Function function) {
     std::lock_guard lock(submission_mutex_);
     if (!accepting_work_) {
-      return false;
+      return;
     }
     auto self = this;
     run_loop_lease_.thread()->enqueue(^{ function(*self); });
-    return true;
   }
 
   void schedule_device();
@@ -219,21 +218,7 @@ private:
 
     // Prepare the queue before opening so it is ready for the first values.
     if (parameters_.observe_input_values && !make_values_queue()) {
-      error_event error{error_source::create_input_queue, kIOReturnError};
-      if (__builtin_available(macOS 10.15, *)) {
-        // IOHIDQueueCreate can return nullptr for access denial without exposing
-        // an IOReturn. Mapping every nullptr to kIOReturnNoResources would make
-        // permission failures look like resource exhaustion.
-        // Check process-wide access only after failure: some devices work without
-        // Input Monitoring access. This query does not request permission or prove
-        // the failure's cause; a denied status selects our synthesized
-        // kIOReturnNotPermitted code.
-        error.input_monitoring_access = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent);
-        if (error.input_monitoring_access == kIOHIDAccessTypeDenied) {
-          error.code = kIOReturnNotPermitted;
-        }
-      }
-      report_failure(error);
+      report_failure(make_input_queue_error());
       return;
     }
 
@@ -435,6 +420,24 @@ private:
     }
   }
 
+  [[nodiscard]] static error_event make_input_queue_error() noexcept {
+    error_event error{error_source::create_input_queue, kIOReturnError};
+    if (__builtin_available(macOS 10.15, *)) {
+      // IOHIDQueueCreate can return nullptr for access denial without exposing
+      // an IOReturn. Mapping every nullptr to kIOReturnNoResources would make
+      // permission failures look like resource exhaustion.
+      // Check process-wide access only after failure: some devices work without
+      // Input Monitoring access. This query does not request permission or prove
+      // the failure's cause; a denied status selects our synthesized
+      // kIOReturnNotPermitted code.
+      error.input_monitoring_access = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent);
+      if (error.input_monitoring_access == kIOHIDAccessTypeDenied) {
+        error.code = kIOReturnNotPermitted;
+      }
+    }
+    return error;
+  }
+
   void report_failure(error_event error) {
     publish_error(error);
     finish_start();
@@ -454,7 +457,7 @@ private:
   void post_input(Function function, size_t input_bytes = 0);
   void note_input_overrun();
   [[nodiscard]] bool can_queue_input(size_t input_bytes = 0);
-  void input_delivered(uint64_t sequence, size_t input_bytes);
+  void release_pending_input(size_t input_bytes);
   static void static_values_callback(void* context, IOReturn result, void*);
   static void ignore_input_report(void*, IOReturn, void*, IOHIDReportType, uint32_t, uint8_t*, CFIndex);
   static void static_input_report_callback(void* context,
@@ -476,7 +479,7 @@ private:
   std::vector<uint8_t> report_buffer_;
   bool report_buffer_size_exceeded_{false};
 
-  std::atomic<uint64_t> completed_input_sequence_{0};
+  std::atomic<size_t> pending_input_batches_{0};
   std::atomic<size_t> pending_input_bytes_{0};
   bool starting_{true};
   iokit_return last_open_error_{kIOReturnSuccess};
@@ -496,7 +499,6 @@ private:
   // Native open options retained while rolling back an unpublished connection.
   std::optional<IOOptionBits> unannounced_open_options_;
   uint64_t last_connection_id_{0};
-  uint64_t queued_input_sequence_{0};
   static constexpr size_t values_queue_capacity_ = 1024;
   static constexpr size_t maximum_pending_input_batches_ = 64;
   static constexpr size_t maximum_pending_input_bytes_ = 8 * 1024 * 1024;

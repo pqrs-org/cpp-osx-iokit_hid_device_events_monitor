@@ -5,6 +5,7 @@
 // (See https://www.boost.org/LICENSE_1_0.txt)
 
 #include <IOKit/hid/IOHIDValue.h>
+#include <gsl/util>
 
 namespace pqrs::osx {
 inline void iokit_hid_device_events_monitor::run_loop_state::schedule_device() {
@@ -125,7 +126,7 @@ inline bool iokit_hid_device_events_monitor::run_loop_state::can_queue_input(siz
   if (automatic_release_) {
     return false;
   }
-  if (queued_input_sequence_ - completed_input_sequence_.load() >= maximum_pending_input_batches_ ||
+  if (pending_input_batches_.load() >= maximum_pending_input_batches_ ||
       input_bytes > maximum_pending_input_bytes_ - pending_input_bytes_.load()) {
     note_input_overrun();
     return false;
@@ -136,30 +137,25 @@ inline bool iokit_hid_device_events_monitor::run_loop_state::can_queue_input(siz
 
 template <typename Function>
 inline void iokit_hid_device_events_monitor::run_loop_state::post_input(Function function, size_t input_bytes) {
+  ++pending_input_batches_;
   pending_input_bytes_ += input_bytes;
   // Destruction keeps native state alive until dispatcher detach has waited
   // for running acknowledgements and canceled queued input.
   auto self = this;
-  auto sequence = queued_input_sequence_ + 1;
-  if (notifications_.post([self, sequence, input_bytes, function = std::move(function)](delivery& output) {
-        try {
-          function(output);
-        } catch (...) {
-          self->input_delivered(sequence, input_bytes);
-          throw;
-        }
-        self->input_delivered(sequence, input_bytes);
+  if (!notifications_.post([self, input_bytes, function = std::move(function)](delivery& output) {
+        auto release_input = gsl::finally([self, input_bytes] {
+          self->release_pending_input(input_bytes);
+        });
+        function(output);
       })) {
-    queued_input_sequence_ = sequence;
-  } else {
-    pending_input_bytes_ -= input_bytes;
+    release_pending_input(input_bytes);
     schedule_release_after_delivery_failure();
   }
 }
 
-inline void iokit_hid_device_events_monitor::run_loop_state::input_delivered(uint64_t sequence, size_t input_bytes) {
+inline void iokit_hid_device_events_monitor::run_loop_state::release_pending_input(size_t input_bytes) {
   pending_input_bytes_ -= input_bytes;
-  completed_input_sequence_ = sequence;
+  --pending_input_batches_;
 }
 
 inline void iokit_hid_device_events_monitor::run_loop_state::static_values_callback(void* context, IOReturn result, void*) {
