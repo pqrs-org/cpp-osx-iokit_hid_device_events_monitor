@@ -7,6 +7,7 @@
 // (See https://www.boost.org/LICENSE_1_0.txt)
 
 #include <IOKit/hid/IOHIDDevice.h>
+#include <IOKit/hidsystem/IOHIDLib.h>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -69,6 +70,12 @@ public:
   struct error_event final {
     error_source source;
     iokit_return code;
+    // Supplementary process-wide status, checked only after IOHIDQueueCreate
+    // fails on macOS 10.15 or later. It does not establish the failure's cause
+    // and never requests permission. Queue creation exposes no IOReturn:
+    // code is synthesized as kIOReturnNotPermitted when access is denied,
+    // or kIOReturnError otherwise.
+    std::optional<IOHIDAccessType> input_monitoring_access{};
 
     [[nodiscard]] std::string_view message() const noexcept {
       switch (source) {
@@ -83,6 +90,16 @@ public:
         case error_source::can_open:
           return "can_open";
         case error_source::create_input_queue:
+          if (input_monitoring_access) {
+            switch (*input_monitoring_access) {
+              case kIOHIDAccessTypeGranted:
+                return "IOHIDQueueCreate (Input Monitoring access granted)";
+              case kIOHIDAccessTypeDenied:
+                return "IOHIDQueueCreate (Input Monitoring access denied)";
+              case kIOHIDAccessTypeUnknown:
+                return "IOHIDQueueCreate (Input Monitoring access not determined)";
+            }
+          }
           return "IOHIDQueueCreate";
         case error_source::open_device:
           return "IOHIDDeviceOpen";
@@ -198,7 +215,8 @@ public:
   ~iokit_hid_device_events_monitor();
 
   // A snapshot of the current mode. Use the connection carried by an event
-  // to interpret input. A seized device is released if its dispatcher stops.
+  // to interpret input. If its dispatcher stops, the monitor attempts to release
+  // a seized device. Automatic close attempts stop after three failures.
   [[nodiscard]] bool seized() const noexcept;
 
   [[nodiscard]] bool dispatcher_thread() const;

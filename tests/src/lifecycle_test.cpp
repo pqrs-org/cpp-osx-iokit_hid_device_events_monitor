@@ -6,6 +6,7 @@ extern char** environ;
 #include <IOKit/hid/IOHIDDevice.h>
 #include <IOKit/hid/IOHIDQueue.h>
 #include <IOKit/hid/IOHIDValue.h>
+#include <IOKit/hidsystem/IOHIDLib.h>
 #include <atomic>
 #include <boost/ut.hpp>
 #include <csignal>
@@ -14,6 +15,7 @@ extern char** environ;
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <type_traits>
 #include <unistd.h>
 #include <utility>
@@ -32,6 +34,9 @@ struct fake_iokit final {
   std::atomic<int> queue_unschedules{0};
   std::atomic<int> queue_reads{0};
   std::atomic<bool> fail_queue_create{false};
+  std::atomic<int> access_checks{0};
+  std::atomic<IOHIDAccessType> input_monitoring_access{kIOHIDAccessTypeGranted};
+  std::atomic<IOHIDRequestType> last_access_request{kIOHIDRequestTypePostEvent};
   std::atomic<IOReturn> open_result{kIOReturnSuccess};
   std::atomic<IOReturn> close_result{kIOReturnSuccess};
   std::atomic<bool> native_open{false};
@@ -140,6 +145,12 @@ IOHIDQueueRef fake_queue_create(CFAllocatorRef, IOHIDDeviceRef, CFIndex, IOOptio
   return reinterpret_cast<IOHIDQueueRef>(const_cast<void*>(CFRetain(CFSTR("mock queue"))));
 }
 
+IOHIDAccessType fake_check_access(IOHIDRequestType request) {
+  ++backend->access_checks;
+  backend->last_access_request = request;
+  return backend->input_monitoring_access;
+}
+
 void fake_queue_register(IOHIDQueueRef, IOHIDCallback callback, void* context) {
   backend->values_callback = callback;
   backend->values_context = context;
@@ -185,6 +196,7 @@ IOHIDValueRef fake_queue_next(IOHIDQueueRef, CFTimeInterval) {
 #define IOHIDDeviceRegisterInputReportCallback fake_register_report
 #define IOHIDDeviceCopyMatchingElements fake_copy_elements
 #define IOHIDQueueCreate fake_queue_create
+#define IOHIDCheckAccess fake_check_access
 #define IOHIDQueueRegisterValueAvailableCallback fake_queue_register
 #define IOHIDQueueScheduleWithRunLoop fake_queue_schedule
 #define IOHIDQueueUnscheduleFromRunLoop fake_queue_unschedule
@@ -660,19 +672,53 @@ int main(int argc, char** argv) {
     f.iokit.open_result = kIOReturnNotPermitted;
     notification<monitor::error_event> permanent;
     m = f.make_monitor({.open_retry_interval = 10ms, .observe_input_values = false}, {.error_occurred = permanent.callback()});
-    expect(permanent.get().source == monitor::error_source::open_device);
+    const auto permanent_error = permanent.get();
+    expect(permanent_error.source == monitor::error_source::open_device);
+    expect(!permanent_error.input_monitoring_access);
+    expect(f.iokit.access_checks == 0);
     const auto opens = f.iokit.opens.load();
     f.wait_for_timer(30ms);
     expect(f.iokit.opens == opens);
   };
 
-  "queue allocation failure never opens the device"_test = [] {
-    fixture f;
-    f.iokit.fail_queue_create = true;
-    notification<monitor::error_event> error;
-    auto m = f.make_monitor({.observe_input_values = true}, {.error_occurred = error.callback()});
-    expect(error.get().source == monitor::error_source::create_input_queue);
-    expect(f.iokit.opens == 0);
+  "queue creation failure includes the input monitoring status without opening the device"_test = [] {
+    for (const auto& [access, message, code] : {
+             std::tuple{kIOHIDAccessTypeGranted, "IOHIDQueueCreate (Input Monitoring access granted)", kIOReturnError},
+             std::tuple{kIOHIDAccessTypeDenied, "IOHIDQueueCreate (Input Monitoring access denied)", kIOReturnNotPermitted},
+             std::tuple{kIOHIDAccessTypeUnknown, "IOHIDQueueCreate (Input Monitoring access not determined)", kIOReturnError},
+         }) {
+      fixture f;
+      f.iokit.fail_queue_create = true;
+      f.iokit.input_monitoring_access = access;
+      notification<monitor::error_event> error;
+      auto m = f.make_monitor({.observe_input_values = true}, {.error_occurred = error.callback()});
+      const auto event = error.get();
+      expect(event.source == monitor::error_source::create_input_queue);
+      expect(event.code.get() == code);
+      expect(event.input_monitoring_access == access);
+      expect(event.message() == message);
+      expect(f.iokit.access_checks == 1);
+      expect(f.iokit.last_access_request == kIOHIDRequestTypeListenEvent);
+      expect(f.iokit.queue_creates == 1);
+      expect(f.iokit.opens == 0);
+    }
+  };
+
+  "successful queues and report-only monitoring do not check input monitoring access"_test = [] {
+    for (auto access : {kIOHIDAccessTypeDenied, kIOHIDAccessTypeUnknown}) {
+      for (bool observe_values : {false, true}) {
+        fixture f;
+        f.iokit.input_monitoring_access = access;
+        notification<monitor::started_event> started;
+        auto m = f.make_monitor({.observe_input_values = observe_values,
+                                 .observe_input_reports = !observe_values},
+                                {.started = started.callback()});
+        started.get();
+        expect(f.iokit.opens == 1);
+        expect(f.iokit.queue_creates == (observe_values ? 1 : 0));
+        expect(f.iokit.access_checks == 0);
+      }
+    }
   };
 
   "invalid retry interval and oversized reports fail before opening"_test = [] {

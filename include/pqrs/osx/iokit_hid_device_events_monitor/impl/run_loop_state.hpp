@@ -219,7 +219,21 @@ private:
 
     // Prepare the queue before opening so it is ready for the first values.
     if (parameters_.observe_input_values && !make_values_queue()) {
-      report_failure({error_source::create_input_queue, kIOReturnNoResources});
+      error_event error{error_source::create_input_queue, kIOReturnError};
+      if (__builtin_available(macOS 10.15, *)) {
+        // IOHIDQueueCreate can return nullptr for access denial without exposing
+        // an IOReturn. Mapping every nullptr to kIOReturnNoResources would make
+        // permission failures look like resource exhaustion.
+        // Check process-wide access only after failure: some devices work without
+        // Input Monitoring access. This query does not request permission or prove
+        // the failure's cause; a denied status selects our synthesized
+        // kIOReturnNotPermitted code.
+        error.input_monitoring_access = IOHIDCheckAccess(kIOHIDRequestTypeListenEvent);
+        if (error.input_monitoring_access == kIOHIDAccessTypeDenied) {
+          error.code = kIOReturnNotPermitted;
+        }
+      }
+      report_failure(error);
       return;
     }
 
