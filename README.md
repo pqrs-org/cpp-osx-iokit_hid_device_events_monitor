@@ -18,7 +18,6 @@ cpp-osx-iokit_hid_device_events_monitor depends on the following classes.
 - [pqrs::osx::chrono](https://github.com/pqrs-org/cpp-osx-chrono)
 - [pqrs::osx::iokit_hid_device](https://github.com/pqrs-org/cpp-osx-iokit_hid_device)
 - [pqrs::osx::iokit_return](https://github.com/pqrs-org/cpp-osx-iokit_return)
-- [pqrs::signal_slot](https://github.com/pqrs-org/cpp-signal_slot)
 
 ## Install
 

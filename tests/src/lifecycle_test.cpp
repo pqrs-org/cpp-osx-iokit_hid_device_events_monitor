@@ -313,7 +313,8 @@ public:
   template <typename F>
   void dispatcher_probe_sync(F function) const {
     struct probe final : pqrs::dispatcher::dispatcher_client {
-      explicit probe(std::weak_ptr<pqrs::dispatcher::dispatcher> d) : dispatcher_client(d) {}
+      explicit probe(std::weak_ptr<pqrs::dispatcher::dispatcher> d)
+          : dispatcher_client(d) {}
       ~probe() override { detach_from_dispatcher(); }
     } p(dispatcher);
     function(p);
@@ -349,7 +350,6 @@ int main(int argc, char** argv) {
   if (argc == 2) {
     fixture f;
     std::unique_ptr<monitor> m;
-    pqrs::signal_slot::scoped_connection subscription;
     std::promise<void> done;
     auto completed = done.get_future();
     if (std::string_view(argv[1]) == "--native-destruction") {
@@ -368,11 +368,10 @@ int main(int argc, char** argv) {
                                  done.set_value();
                                }});
           } else {
-            m = f.make_monitor({.observe_input_values = false, .observe_input_reports = true});
-            subscription = m->connect({.input_report_arrived = [&](const auto&) {
-              m.reset();
-              done.set_value();
-            }});
+            m = f.make_monitor({.observe_input_values = false, .observe_input_reports = true}, {.input_report_arrived = [&](const auto&) {
+                                 m.reset();
+                                 done.set_value();
+                               }});
           }
           created->set_value();
         });
@@ -417,7 +416,7 @@ int main(int argc, char** argv) {
     expect(f.iokit.schedules == 0);
   };
 
-  "make unwinds dispatcher and run loop ownership when copying a native filter throws"_test = [] {
+  "make moves native filters without copying and releases captures on destruction"_test = [] {
     struct throwing_filter {
       throwing_filter() = default;
       throwing_filter(const throwing_filter&) { throw std::runtime_error("filter copy failed"); }
@@ -429,22 +428,26 @@ int main(int argc, char** argv) {
     options.input_report_filter = throwing_filter{};
     auto capture = std::make_shared<int>(42);
     std::weak_ptr<int> weak = capture;
-    expect(throws<std::runtime_error>([&] {
-      auto device = reinterpret_cast<IOHIDDeviceRef>(const_cast<void*>(static_cast<const void*>(CFSTR("mock device"))));
-      (void)monitor::make({
-          .dispatcher = f.dispatcher,
-          .device = device,
-          .options = std::move(options),
-          .handlers = {.started = [capture = std::move(capture)](const auto&) {}},
-      });
-    }));
+    auto device = reinterpret_cast<IOHIDDeviceRef>(const_cast<void*>(static_cast<const void*>(CFSTR("mock device"))));
+    auto result = monitor::make({
+        .dispatcher = f.dispatcher,
+        .device = device,
+        .options = std::move(options),
+        .handlers = {.started = [capture = std::move(capture)](const auto&) {}},
+    });
+    expect(result.has_value()) << fatal;
+    expect(!weak.expired());
+    f.sync_run_loop();
+    expect(f.iokit.opens == 1);
+    expect(f.iokit.schedules == 1);
+    result->reset();
     expect(weak.expired());
-    expect(f.iokit.opens == 0);
-    expect(f.iokit.schedules == 0);
+    expect(f.iokit.closes == 1);
+    expect(f.iokit.unschedules == 1);
     auto m = f.make_monitor();
     expect(static_cast<bool>(m));
     f.sync_run_loop();
-    expect(f.iokit.opens == 1);
+    expect(f.iokit.opens == 2);
   };
 
   "destruction releases all captures even before the native cleanup block returns"_test = [] {
@@ -453,18 +456,17 @@ int main(int argc, char** argv) {
       auto owner = std::make_unique<int>(0);
       std::atomic<bool> initial_destroyed{false};
       std::atomic<bool> native_destroyed{false};
-      std::atomic<bool> subscriber_destroyed{false};
+      std::atomic<bool> error_capture_destroyed{false};
       auto initial = std::make_shared<captured_resource>(owner.get(), &initial_destroyed);
       auto native = std::make_shared<captured_resource>(owner.get(), &native_destroyed);
-      auto subscriber = std::make_shared<captured_resource>(owner.get(), &subscriber_destroyed);
+      auto error_capture = std::make_shared<captured_resource>(owner.get(), &error_capture_destroyed);
       auto m = f.make_monitor({.observe_input_values = false, .can_open = [native](auto) {
                                  return true;
                                }},
-                              {.started = [initial](const auto&) {}});
-      auto subscription = m->connect({.error_occurred = [subscriber](const auto&) {}});
+                              {.started = [initial](const auto&) {}, .error_occurred = [error_capture](const auto&) {}});
       initial.reset();
       native.reset();
-      subscriber.reset();
+      error_capture.reset();
       f.sync_run_loop();
       f.sync_dispatcher();
 
@@ -484,8 +486,7 @@ int main(int argc, char** argv) {
         }
         expect(initial_destroyed.load());
         expect(native_destroyed.load());
-        expect(subscriber_destroyed.load());
-        expect(!subscription.connected());
+        expect(error_capture_destroyed.load());
         expect(*owner == 3);
         // The captured resources' destructors borrow owner. A delayed release
         // after this point reproduces the original use-after-free under ASan.
@@ -495,7 +496,7 @@ int main(int argc, char** argv) {
     }
   };
 
-  "delivery continues after subscriber exceptions and rethrows the first one"_test = [] {
+  "handler exceptions propagate to the dispatcher"_test = [] {
     std::vector<std::string> reported;
     fixture f([&](const auto& work) {
       try {
@@ -506,29 +507,20 @@ int main(int argc, char** argv) {
     });
     std::vector<int> calls;
     std::unique_ptr<monitor> m;
-    pqrs::signal_slot::scoped_connection second;
-    pqrs::signal_slot::scoped_connection third;
     f.dispatcher_probe_sync([&](auto& probe) {
       auto done = std::make_shared<std::promise<void>>();
-      probe.enqueue_to_dispatcher([&m, &second, &third, &calls, &f, done] {
+      probe.enqueue_to_dispatcher([&m, &calls, &f, done] {
         m = f.make_monitor({}, {.started = [&](const auto&) {
                              calls.push_back(1);
                              throw std::runtime_error("first handler failed");
                            }});
-        second = m->connect({.started = [&](const auto&) {
-          calls.push_back(2);
-          throw std::runtime_error("second handler failed");
-        }});
-        third = m->connect({.started = [&](const auto&) {
-          calls.push_back(3);
-        }});
         done->set_value();
       });
       wait(done->get_future());
     });
     f.sync_run_loop();
     f.sync_dispatcher();
-    expect(calls == std::vector<int>{1, 2, 3});
+    expect(calls == std::vector<int>{1});
     expect(reported == std::vector<std::string>{"first handler failed"});
     m.reset();
   };
