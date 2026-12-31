@@ -59,13 +59,21 @@ struct fake_iokit final {
 
   void remove() const {
     if (removal_callback) {
-      removal_callback(removal_context, kIOReturnSuccess, nullptr);
+      removal_callback(removal_context,
+                       kIOReturnSuccess,
+                       nullptr);
     }
   }
 
   void report(uint32_t id, IOReturn result = kIOReturnSuccess, uint8_t byte = 42) const {
     if (report_callback) {
-      report_callback(report_context, result, nullptr, kIOHIDReportTypeInput, id, &byte, 1);
+      report_callback(report_context,
+                      result,
+                      nullptr,
+                      kIOHIDReportTypeInput,
+                      id,
+                      &byte,
+                      1);
     }
   }
 };
@@ -105,8 +113,11 @@ io_service_t fake_get_service(IOHIDDeviceRef) {
 kern_return_t fake_retain_or_release(io_object_t) { return KERN_SUCCESS; }
 
 CFTypeRef fake_registry_property(io_registry_entry_t, CFStringRef key, CFAllocatorRef, IOOptionBits) {
-  if (CFEqual(key, CFSTR(kIOHIDMaxInputReportSizeKey))) {
-    return CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &backend->max_input_report_size);
+  if (CFEqual(key,
+              CFSTR(kIOHIDMaxInputReportSizeKey))) {
+    return CFNumberCreate(kCFAllocatorDefault,
+                          kCFNumberSInt64Type,
+                          &backend->max_input_report_size);
   }
   return nullptr;
 }
@@ -205,7 +216,8 @@ IOHIDValueRef fake_queue_next(IOHIDQueueRef, CFTimeInterval) {
 #define IOHIDQueueStop fake_queue_stop
 #define IOHIDQueueCopyNextValueWithTimeout fake_queue_next
 #define IOHIDValueGetLength fake_value_length
-#define enqueue_to_dispatcher(...) ::hid_monitor_test::submit_to_dispatcher(*this, __VA_ARGS__)
+#define enqueue_to_dispatcher(...) ::hid_monitor_test::submit_to_dispatcher(*this, \
+                                                                            __VA_ARGS__)
 #define make_thread_wait make_hid_monitor_test_thread_wait
 #include <pqrs/osx/iokit_hid_device_events_monitor.hpp>
 #undef make_thread_wait
@@ -246,7 +258,8 @@ void expect_make_error(std::expected<T, Error> result, Error error) {
 class fixture final {
 public:
   explicit fixture(pqrs::dispatcher::dispatcher::execution_wrapper wrapper = {})
-      : dispatcher(std::make_shared<pqrs::dispatcher::dispatcher>(clock, std::move(wrapper))) {
+      : dispatcher(std::make_shared<pqrs::dispatcher::dispatcher>(clock,
+                                                                  std::move(wrapper))) {
     monitor::initialize_shared_run_loop_thread(pqrs::cf::run_loop_thread::failure_policy::abort);
     {
       auto lease = pqrs::osx::detail::iokit_hid_device_events_monitor_shared_run_loop_thread::instance().acquire();
@@ -268,7 +281,9 @@ public:
     run_loop.reset();
   }
 
-  auto make_monitor_result(monitor::parameters parameters = {.open_retry_interval = 0ms, .observe_input_values = false}, monitor::handlers callbacks = {}) const {
+  auto make_monitor_result(monitor::parameters parameters = {.open_retry_interval = 0ms,
+                                                             .observe_input_values = false},
+                           monitor::handlers callbacks = {}) const {
     auto device = reinterpret_cast<IOHIDDeviceRef>(const_cast<void*>(static_cast<const void*>(CFSTR("mock device"))));
     return monitor::make({
         .dispatcher = dispatcher,
@@ -278,8 +293,12 @@ public:
     });
   }
 
-  auto make_monitor(monitor::parameters parameters = {.open_retry_interval = 0ms, .observe_input_values = false}, monitor::handlers callbacks = {}) const {
-    return make_monitor_result(std::move(parameters), std::move(callbacks)).value();
+  auto make_monitor(monitor::parameters parameters = {.open_retry_interval = 0ms,
+                                                      .observe_input_values = false},
+                    monitor::handlers callbacks = {}) const {
+    return make_monitor_result(std::move(parameters),
+                               std::move(callbacks))
+        .value();
   }
 
   void sync_run_loop() const {
@@ -292,9 +311,15 @@ public:
     auto done = std::make_shared<std::promise<void>>();
     run_loop->enqueue(^{
       const auto fire_at = CFAbsoluteTimeGetCurrent() + std::chrono::duration<double>(interval).count();
-      auto timer = CFRunLoopTimerCreateWithHandler(kCFAllocatorDefault, fire_at, 0, 0, 0,
+      auto timer = CFRunLoopTimerCreateWithHandler(kCFAllocatorDefault,
+                                                   fire_at,
+                                                   0,
+                                                   0,
+                                                   0,
                                                    ^(CFRunLoopTimerRef) { done->set_value(); });
-      CFRunLoopAddTimer(CFRunLoopGetCurrent(), timer, kCFRunLoopCommonModes);
+      CFRunLoopAddTimer(CFRunLoopGetCurrent(),
+                        timer,
+                        kCFRunLoopCommonModes);
       CFRelease(timer);
     });
     wait(done->get_future());
@@ -368,7 +393,9 @@ int main(int argc, char** argv) {
                                  done.set_value();
                                }});
           } else {
-            m = f.make_monitor({.observe_input_values = false, .observe_input_reports = true}, {.input_report_arrived = [&](const auto&) {
+            m = f.make_monitor({.observe_input_values = false,
+                                .observe_input_reports = true},
+                               {.input_report_arrived = [&](const auto&) {
                                  m.reset();
                                  done.set_value();
                                }});
@@ -403,15 +430,18 @@ int main(int argc, char** argv) {
     dispatcher->terminate();
     fixture f;
     f.terminate_run_loop();
-    expect_make_error(f.make_monitor_result(), monitor::make_error::shared_run_loop_unavailable);
+    expect_make_error(f.make_monitor_result(),
+                      monitor::make_error::shared_run_loop_unavailable);
     expect(f.iokit.opens == 0);
   };
 
   "make rejects a null device and an expired dispatcher without native setup"_test = [] {
     fixture f;
     auto device = reinterpret_cast<IOHIDDeviceRef>(const_cast<void*>(static_cast<const void*>(CFSTR("mock device"))));
-    expect_make_error(monitor::make({.dispatcher = f.dispatcher}), monitor::make_error::invalid_device);
-    expect_make_error(monitor::make({.device = device}), monitor::make_error::dispatcher_unavailable);
+    expect_make_error(monitor::make({.dispatcher = f.dispatcher}),
+                      monitor::make_error::invalid_device);
+    expect_make_error(monitor::make({.device = device}),
+                      monitor::make_error::dispatcher_unavailable);
     expect(f.iokit.opens == 0);
     expect(f.iokit.schedules == 0);
   };
@@ -451,19 +481,25 @@ int main(int argc, char** argv) {
   };
 
   "destruction releases all captures even before the native cleanup block returns"_test = [] {
-    for (const bool on_dispatcher : {false, true}) {
+    for (const bool on_dispatcher : {false,
+                                     true}) {
       fixture f;
       auto owner = std::make_unique<int>(0);
       std::atomic<bool> initial_destroyed{false};
       std::atomic<bool> native_destroyed{false};
       std::atomic<bool> error_capture_destroyed{false};
-      auto initial = std::make_shared<captured_resource>(owner.get(), &initial_destroyed);
-      auto native = std::make_shared<captured_resource>(owner.get(), &native_destroyed);
-      auto error_capture = std::make_shared<captured_resource>(owner.get(), &error_capture_destroyed);
-      auto m = f.make_monitor({.observe_input_values = false, .can_open = [native](auto) {
+      auto initial = std::make_shared<captured_resource>(owner.get(),
+                                                         &initial_destroyed);
+      auto native = std::make_shared<captured_resource>(owner.get(),
+                                                        &native_destroyed);
+      auto error_capture = std::make_shared<captured_resource>(owner.get(),
+                                                               &error_capture_destroyed);
+      auto m = f.make_monitor({.observe_input_values = false,
+                               .can_open = [native](auto) {
                                  return true;
                                }},
-                              {.started = [initial](const auto&) {}, .error_occurred = [error_capture](const auto&) {}});
+                              {.started = [initial](const auto&) {},
+                               .error_occurred = [error_capture](const auto&) {}});
       initial.reset();
       native.reset();
       error_capture.reset();
@@ -528,7 +564,8 @@ int main(int argc, char** argv) {
   "construction starts observation and destruction completes native cleanup"_test = [] {
     fixture f;
     notification<monitor::started_event> started;
-    auto m = f.make_monitor({.open_options = kIOHIDOptionsTypeSeizeDevice, .observe_input_reports = true},
+    auto m = f.make_monitor({.open_options = kIOHIDOptionsTypeSeizeDevice,
+                             .observe_input_reports = true},
                             {.started = started.callback()});
     expect(started.get().opened.seized());
     expect(m->seized());
@@ -546,8 +583,11 @@ int main(int argc, char** argv) {
 
   "destruction releases the native device reference before returning"_test = [] {
     fixture f;
-    auto device = pqrs::cf::adopt_cf_ptr(CFStringCreateMutable(kCFAllocatorDefault, 0));
-    CFStringAppendCString(*device, "owned mock device", kCFStringEncodingUTF8);
+    auto device = pqrs::cf::adopt_cf_ptr(CFStringCreateMutable(kCFAllocatorDefault,
+                                                               0));
+    CFStringAppendCString(*device,
+                          "owned mock device",
+                          kCFStringEncodingUTF8);
     auto m = monitor::make({
                                .dispatcher = f.dispatcher,
                                .device = reinterpret_cast<IOHIDDeviceRef>(*device),
@@ -582,8 +622,10 @@ int main(int argc, char** argv) {
     fixture f;
     notification<monitor::started_event> started;
     std::atomic<int> reports{0};
-    auto m = f.make_monitor({.open_options = kIOHIDOptionsTypeSeizeDevice, .observe_input_reports = true},
-                            {.started = started.callback(), .input_report_arrived = [&](const auto&) {
+    auto m = f.make_monitor({.open_options = kIOHIDOptionsTypeSeizeDevice,
+                             .observe_input_reports = true},
+                            {.started = started.callback(),
+                             .input_report_arrived = [&](const auto&) {
                                ++reports;
                              }});
     started.get();
@@ -606,7 +648,10 @@ int main(int argc, char** argv) {
     auto entered = std::make_shared<std::promise<void>>();
     auto release = std::make_shared<std::promise<void>>();
     auto released = release->get_future().share();
-    auto m = f.make_monitor({.observe_input_values = false, .observe_input_reports = true, .input_report_filter = [=](auto, auto) {
+    auto m = f.make_monitor({.observe_input_values = false,
+                             .observe_input_reports = true,
+                             .input_report_filter = [=](auto,
+                                                        auto) {
                                entered->set_value();
                                released.wait();
                                return true;
@@ -626,7 +671,8 @@ int main(int argc, char** argv) {
 
   "device reuse closes the old mode before opening the new mode"_test = [] {
     fixture f;
-    auto first = f.make_monitor({.open_options = kIOHIDOptionsTypeSeizeDevice, .observe_input_values = false});
+    auto first = f.make_monitor({.open_options = kIOHIDOptionsTypeSeizeDevice,
+                                 .observe_input_values = false});
     f.sync_run_loop();
     first.reset();
     expect(f.iokit.last_close_options == kIOHIDOptionsTypeSeizeDevice);
@@ -643,7 +689,9 @@ int main(int argc, char** argv) {
     fixture f;
     std::atomic<bool> allowed{false};
     notification<monitor::started_event> started;
-    auto m = f.make_monitor({.open_retry_interval = 10ms, .observe_input_values = false, .can_open = [&](auto) {
+    auto m = f.make_monitor({.open_retry_interval = 10ms,
+                             .observe_input_values = false,
+                             .can_open = [&](auto) {
                                return allowed.load();
                              }},
                             {.started = started.callback()});
@@ -656,7 +704,9 @@ int main(int argc, char** argv) {
 
   "destroying a deferred monitor cancels all retry work"_test = [] {
     fixture f;
-    auto m = f.make_monitor({.open_retry_interval = 10ms, .observe_input_values = false, .can_open = [](auto) {
+    auto m = f.make_monitor({.open_retry_interval = 10ms,
+                             .observe_input_values = false,
+                             .can_open = [](auto) {
                                return false;
                              }});
     f.sync_run_loop();
@@ -671,8 +721,10 @@ int main(int argc, char** argv) {
     f.iokit.open_result = kIOReturnBusy;
     notification<monitor::started_event> started;
     notification<monitor::error_event> error;
-    auto m = f.make_monitor({.open_retry_interval = 10ms, .observe_input_values = false},
-                            {.started = started.callback(), .error_occurred = error.callback()});
+    auto m = f.make_monitor({.open_retry_interval = 10ms,
+                             .observe_input_values = false},
+                            {.started = started.callback(),
+                             .error_occurred = error.callback()});
     expect(error.get().code.get() == kIOReturnBusy);
     f.iokit.open_result = kIOReturnSuccess;
     started.get();
@@ -680,7 +732,9 @@ int main(int argc, char** argv) {
     m.reset();
     f.iokit.open_result = kIOReturnNotPermitted;
     notification<monitor::error_event> permanent;
-    m = f.make_monitor({.open_retry_interval = 10ms, .observe_input_values = false}, {.error_occurred = permanent.callback()});
+    m = f.make_monitor({.open_retry_interval = 10ms,
+                        .observe_input_values = false},
+                       {.error_occurred = permanent.callback()});
     const auto permanent_error = permanent.get();
     expect(permanent_error.source == monitor::error_source::open_device);
     expect(!permanent_error.input_monitoring_access);
@@ -692,9 +746,15 @@ int main(int argc, char** argv) {
 
   "queue creation failure includes the input monitoring status without opening the device"_test = [] {
     for (const auto& [access, message, code] : {
-             std::tuple{kIOHIDAccessTypeGranted, "IOHIDQueueCreate (Input Monitoring access granted)", kIOReturnError},
-             std::tuple{kIOHIDAccessTypeDenied, "IOHIDQueueCreate (Input Monitoring access denied)", kIOReturnNotPermitted},
-             std::tuple{kIOHIDAccessTypeUnknown, "IOHIDQueueCreate (Input Monitoring access not determined)", kIOReturnError},
+             std::tuple{kIOHIDAccessTypeGranted,
+                        "IOHIDQueueCreate (Input Monitoring access granted)",
+                        kIOReturnError},
+             std::tuple{kIOHIDAccessTypeDenied,
+                        "IOHIDQueueCreate (Input Monitoring access denied)",
+                        kIOReturnNotPermitted},
+             std::tuple{kIOHIDAccessTypeUnknown,
+                        "IOHIDQueueCreate (Input Monitoring access not determined)",
+                        kIOReturnError},
          }) {
       fixture f;
       f.iokit.fail_queue_create = true;
@@ -714,8 +774,10 @@ int main(int argc, char** argv) {
   };
 
   "successful queues and report-only monitoring do not check input monitoring access"_test = [] {
-    for (auto access : {kIOHIDAccessTypeDenied, kIOHIDAccessTypeUnknown}) {
-      for (bool observe_values : {false, true}) {
+    for (auto access : {kIOHIDAccessTypeDenied,
+                        kIOHIDAccessTypeUnknown}) {
+      for (bool observe_values : {false,
+                                  true}) {
         fixture f;
         f.iokit.input_monitoring_access = access;
         notification<monitor::started_event> started;
@@ -731,7 +793,8 @@ int main(int argc, char** argv) {
   };
 
   "make rejects negative retry intervals without native setup or notifications"_test = [] {
-    for (auto interval : {-1ms, std::chrono::milliseconds::min()}) {
+    for (auto interval : {-1ms,
+                          std::chrono::milliseconds::min()}) {
       fixture f;
       int can_open_calls = 0;
       int started_calls = 0;
@@ -751,7 +814,8 @@ int main(int argc, char** argv) {
                                            .error_occurred = [&](const auto&) {
                                              ++error_calls;
                                            }});
-      expect_make_error(std::move(result), monitor::make_error::invalid_retry_interval);
+      expect_make_error(std::move(result),
+                        monitor::make_error::invalid_retry_interval);
       expect(monitor::make_error_message(monitor::make_error::invalid_retry_interval) == "Invalid HID open retry interval");
       expect(weak_native.expired());
       expect(weak_handler.expired());
@@ -770,7 +834,9 @@ int main(int argc, char** argv) {
     fixture f;
     f.iokit.max_input_report_size = 9 * 1024 * 1024;
     notification<monitor::error_event> size;
-    auto m = f.make_monitor({.observe_input_values = false, .observe_input_reports = true}, {.error_occurred = size.callback()});
+    auto m = f.make_monitor({.observe_input_values = false,
+                             .observe_input_reports = true},
+                            {.error_occurred = size.callback()});
     expect(size.get().source == monitor::error_source::report_size_limit);
     expect(f.iokit.opens == 0);
   };
@@ -779,7 +845,9 @@ int main(int argc, char** argv) {
     fixture f;
     notification<monitor::error_event> error;
     std::atomic<int> starts{0};
-    auto m = f.make_monitor({.observe_input_values = false, .observe_input_reports = true, .input_report_filter_started = [] {
+    auto m = f.make_monitor({.observe_input_values = false,
+                             .observe_input_reports = true,
+                             .input_report_filter_started = [] {
                                throw std::runtime_error("filter");
                              }},
                             {.started = [&](const auto&) {
@@ -797,7 +865,8 @@ int main(int argc, char** argv) {
     fixture f;
     notification<monitor::stopped_event> stopped;
     std::atomic<int> removed{0};
-    auto m = f.make_monitor({}, {.stopped = stopped.callback(), .device_removed = [&] {
+    auto m = f.make_monitor({}, {.stopped = stopped.callback(),
+                                 .device_removed = [&] {
                                    ++removed;
                                  }});
     f.sync_run_loop();
@@ -813,13 +882,17 @@ int main(int argc, char** argv) {
     fixture f;
     notification<monitor::input_report> report;
     notification<monitor::error_event> error;
-    auto m = f.make_monitor({.observe_input_values = false, .observe_input_reports = true, .input_report_filter = [](auto id, auto) {
+    auto m = f.make_monitor({.observe_input_values = false,
+                             .observe_input_reports = true,
+                             .input_report_filter = [](auto id,
+                                                       auto) {
                                if (id == 2) {
                                  throw std::runtime_error("filter");
                                }
                                return true;
                              }},
-                            {.input_report_arrived = report.callback(), .error_occurred = error.callback()});
+                            {.input_report_arrived = report.callback(),
+                             .error_occurred = error.callback()});
     f.sync_run_loop();
     f.run_loop->enqueue(^{ backend->report(1); backend->report(2); });
     auto input = report.get();
@@ -830,7 +903,8 @@ int main(int argc, char** argv) {
   };
 
   "completed input releases batch capacity including when handlers throw"_test = [] {
-    for (bool throw_from_handler : {false, true}) {
+    for (bool throw_from_handler : {false,
+                                    true}) {
       int errors = 0;
       fixture f([&](const auto& work) {
         try {
@@ -841,8 +915,10 @@ int main(int argc, char** argv) {
       });
       int reports = 0;
       notification<monitor::started_event> started;
-      auto m = f.make_monitor({.observe_input_values = false, .observe_input_reports = true},
-                              {.started = started.callback(), .input_report_arrived = [&](const auto&) {
+      auto m = f.make_monitor({.observe_input_values = false,
+                               .observe_input_reports = true},
+                              {.started = started.callback(),
+                               .input_report_arrived = [&](const auto&) {
                                  ++reports;
                                  if (throw_from_handler) {
                                    throw std::runtime_error("input handler failed");
@@ -872,7 +948,8 @@ int main(int argc, char** argv) {
   "rejected input submissions release batch capacity"_test = [] {
     fixture f;
     notification<monitor::started_event> started;
-    auto m = f.make_monitor({.observe_input_values = false, .observe_input_reports = true},
+    auto m = f.make_monitor({.observe_input_values = false,
+                             .observe_input_reports = true},
                             {.started = started.callback()});
     started.get();
     {
@@ -897,7 +974,9 @@ int main(int argc, char** argv) {
   "input overrun releases the device with bounded close retries"_test = [] {
     fixture f;
     notification<monitor::stopped_event> stopped;
-    auto m = f.make_monitor({.open_options = kIOHIDOptionsTypeSeizeDevice, .observe_input_values = false, .observe_input_reports = true},
+    auto m = f.make_monitor({.open_options = kIOHIDOptionsTypeSeizeDevice,
+                             .observe_input_values = false,
+                             .observe_input_reports = true},
                             {.stopped = stopped.callback()});
     f.sync_run_loop();
     f.dispatcher_probe_sync([&](auto& probe) {
@@ -922,7 +1001,8 @@ int main(int argc, char** argv) {
     fixture f;
     f.dispatcher->terminate();
     auto result = f.make_monitor_result();
-    expect_make_error(std::move(result), monitor::make_error::dispatcher_unavailable);
+    expect_make_error(std::move(result),
+                      monitor::make_error::dispatcher_unavailable);
     f.sync_run_loop();
     expect(f.iokit.opens == 0);
     expect(f.iokit.queue_creates == 0);
@@ -930,7 +1010,8 @@ int main(int argc, char** argv) {
 
   "a busy dispatcher does not release a seized device"_test = [] {
     fixture f;
-    auto m = f.make_monitor({.open_options = kIOHIDOptionsTypeSeizeDevice, .observe_input_values = false});
+    auto m = f.make_monitor({.open_options = kIOHIDOptionsTypeSeizeDevice,
+                             .observe_input_values = false});
     f.sync_run_loop();
     f.dispatcher_probe_sync([&](auto& probe) {
       auto entered = std::make_shared<std::promise<void>>();
@@ -972,12 +1053,14 @@ int main(int argc, char** argv) {
     fixture f;
     auto owner = std::make_unique<int>(0);
     std::atomic<bool> native_destroyed{false};
-    auto native = std::make_shared<captured_resource>(owner.get(), &native_destroyed);
+    auto native = std::make_shared<captured_resource>(owner.get(),
+                                                      &native_destroyed);
     auto borrowed = native.get();
     auto entered = std::make_shared<std::promise<void>>();
     auto release = std::make_shared<std::promise<void>>();
     auto released = release->get_future().share();
-    auto m = f.make_monitor({.observe_input_values = false, .can_open = [native](auto) {
+    auto m = f.make_monitor({.observe_input_values = false,
+                             .can_open = [native](auto) {
                                return true;
                              }},
                             {
@@ -1017,7 +1100,9 @@ int main(int argc, char** argv) {
     };
     f.run_loop->enqueue(^{
       backend->values_remaining = 2050;
-      backend->values_callback(backend->values_context, kIOReturnSuccess, nullptr);
+      backend->values_callback(backend->values_context,
+                               kIOReturnSuccess,
+                               nullptr);
     });
     wait(entered->get_future());
     {
@@ -1053,7 +1138,9 @@ int main(int argc, char** argv) {
     f.sync_run_loop();
     f.run_loop->enqueue(^{
       backend->values_remaining = 2050;
-      backend->values_callback(backend->values_context, kIOReturnSuccess, nullptr);
+      backend->values_callback(backend->values_context,
+                               kIOReturnSuccess,
+                               nullptr);
     });
     expect(drained.get() == 2050);
     expect(f.iokit.queue_reads == 2050);
@@ -1067,7 +1154,9 @@ int main(int argc, char** argv) {
     f.run_loop->enqueue(^{
       backend->value_length = 9 * 1024 * 1024;
       backend->values_remaining = 1;
-      backend->values_callback(backend->values_context, kIOReturnSuccess, nullptr);
+      backend->values_callback(backend->values_context,
+                               kIOReturnSuccess,
+                               nullptr);
     });
     expect(stopped.get().reason == monitor::stop_reason::input_overrun);
     expect(!f.iokit.native_open.load());
@@ -1085,7 +1174,9 @@ int main(int argc, char** argv) {
       };
       backend->value_length = 9 * 1024 * 1024;
       backend->values_remaining = 1;
-      backend->values_callback(backend->values_context, kIOReturnSuccess, nullptr);
+      backend->values_callback(backend->values_context,
+                               kIOReturnSuccess,
+                               nullptr);
     });
     expect(stopped.get().reason == monitor::stop_reason::input_overrun);
     expect(f.iokit.closes == 2);
@@ -1094,7 +1185,8 @@ int main(int argc, char** argv) {
 
   "close errors still complete queue and callback cleanup before returning"_test = [] {
     fixture f;
-    auto m = f.make_monitor({.observe_input_values = true, .observe_input_reports = true});
+    auto m = f.make_monitor({.observe_input_values = true,
+                             .observe_input_reports = true});
     f.sync_run_loop();
     f.iokit.close_result = kIOReturnError;
     m.reset();
@@ -1106,12 +1198,23 @@ int main(int argc, char** argv) {
   };
 
   "destruction on the native run loop or in notification handlers aborts"_test = [argv] {
-    for (auto mode : {"--native-destruction", "--initial-destruction", "--input-destruction"}) {
+    for (auto mode : {"--native-destruction",
+                      "--initial-destruction",
+                      "--input-destruction"}) {
       pid_t child;
-      char* args[]{argv[0], const_cast<char*>(mode), nullptr};
-      expect(posix_spawn(&child, argv[0], nullptr, nullptr, args, environ) == 0);
+      char* args[]{argv[0],
+                   const_cast<char*>(mode),
+                   nullptr};
+      expect(posix_spawn(&child,
+                         argv[0],
+                         nullptr,
+                         nullptr,
+                         args,
+                         environ) == 0);
       int result = 0;
-      expect(waitpid(child, &result, 0) == child);
+      expect(waitpid(child,
+                     &result,
+                     0) == child);
       expect(WIFSIGNALED(result));
       expect(WTERMSIG(result) == SIGABRT);
     }

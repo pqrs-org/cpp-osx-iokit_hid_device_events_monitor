@@ -115,7 +115,12 @@ private:
     auto self = this;
     auto fire_at = CFAbsoluteTimeGetCurrent() + std::chrono::duration<double>(interval).count();
     retry_timer_ = cf::adopt_cf_ptr(CFRunLoopTimerCreateWithHandler(
-        kCFAllocatorDefault, fire_at, 0, 0, 0, ^(CFRunLoopTimerRef timer) {
+        kCFAllocatorDefault,
+        fire_at,
+        0,
+        0,
+        0,
+        ^(CFRunLoopTimerRef timer) {
           if (self->retry_timer_ && *self->retry_timer_ == timer &&
               self->can_start()) {
             self->cancel_retry();
@@ -123,10 +128,13 @@ private:
           }
         }));
     if (!retry_timer_) {
-      report_failure({error_source::open_retry_timer, kIOReturnNoResources});
+      report_failure({error_source::open_retry_timer,
+                      kIOReturnNoResources});
       return;
     }
-    CFRunLoopAddTimer(run_loop_lease_.thread()->get_run_loop(), *retry_timer_, kCFRunLoopCommonModes);
+    CFRunLoopAddTimer(run_loop_lease_.thread()->get_run_loop(),
+                      *retry_timer_,
+                      kCFRunLoopCommonModes);
   }
 
   [[nodiscard]] bool watch_dispatcher() {
@@ -134,7 +142,11 @@ private:
     // Reuse the timer for bounded close retries after an input overrun.
     auto self = this;
     dispatcher_watch_timer_ = cf::adopt_cf_ptr(CFRunLoopTimerCreateWithHandler(
-        kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + dispatcher_watch_interval_, dispatcher_watch_interval_, 0, 0,
+        kCFAllocatorDefault,
+        CFAbsoluteTimeGetCurrent() + dispatcher_watch_interval_,
+        dispatcher_watch_interval_,
+        0,
+        0,
         ^(CFRunLoopTimerRef) {
           if (self->notifications_.active && self->native_open_options()) {
             if (self->automatic_release_) {
@@ -143,7 +155,8 @@ private:
                 self->try_automatic_release();
               }
             } else if (!self->notifications_.can_deliver()) {
-              self->automatic_release_ = {stop_reason::requested, 0};
+              self->automatic_release_ = {stop_reason::requested,
+                                          0};
               self->try_automatic_release();
             }
           }
@@ -151,7 +164,9 @@ private:
     if (!dispatcher_watch_timer_) {
       return false;
     }
-    CFRunLoopAddTimer(run_loop_lease_.thread()->get_run_loop(), *dispatcher_watch_timer_, kCFRunLoopCommonModes);
+    CFRunLoopAddTimer(run_loop_lease_.thread()->get_run_loop(),
+                      *dispatcher_watch_timer_,
+                      kCFRunLoopCommonModes);
     return true;
   }
 
@@ -180,7 +195,8 @@ private:
     }
 
     if (report_buffer_size_exceeded_) {
-      report_failure({error_source::report_size_limit, kIOReturnMessageTooLarge});
+      report_failure({error_source::report_size_limit,
+                      kIOReturnMessageTooLarge});
       return;
     }
 
@@ -190,7 +206,8 @@ private:
         allowed = parameters_.can_open(parameters_.open_options);
       } catch (...) {
         if (can_start()) {
-          report_failure({error_source::can_open, kIOReturnError});
+          report_failure({error_source::can_open,
+                          kIOReturnError});
         }
         return;
       }
@@ -226,7 +243,8 @@ private:
     if ((parameters_.open_options & kIOHIDOptionsTypeSeizeDevice) && !watch_dispatcher()) {
       pause_values_queue();
       release_values_queue();
-      report_failure({error_source::dispatcher_watch_timer, kIOReturnNoResources});
+      report_failure({error_source::dispatcher_watch_timer,
+                      kIOReturnNoResources});
       return;
     }
     if (!can_start()) {
@@ -235,7 +253,8 @@ private:
       release_values_queue();
       return;
     }
-    iokit_return result = IOHIDDeviceOpen(*device, parameters_.open_options);
+    iokit_return result = IOHIDDeviceOpen(*device,
+                                          parameters_.open_options);
     if (!result) {
       pause_values_queue();
       release_values_queue();
@@ -253,11 +272,13 @@ private:
         handle_removal(false);
       } else if (parameters_.open_retry_interval == std::chrono::milliseconds::zero() ||
                  is_permanent_open_error(result)) {
-        report_failure({error_source::open_device, result});
+        report_failure({error_source::open_device,
+                        result});
       } else if (can_start()) {
         if (last_open_error_ != result) {
           last_open_error_ = result;
-          publish_error({error_source::open_device, result});
+          publish_error({error_source::open_device,
+                         result});
         }
         schedule_retry(parameters_.open_retry_interval);
       }
@@ -268,7 +289,8 @@ private:
       try {
         parameters_.input_report_filter_started();
       } catch (...) {
-        const error_event error{error_source::input_report_filter_started, kIOReturnError};
+        const error_event error{error_source::input_report_filter_started,
+                                kIOReturnError};
         publish_error(error);
 
         // Keep watching the dispatcher until the unpublished native open
@@ -305,7 +327,8 @@ private:
       return;
     }
 
-    automatic_release_ = {reason, 0};
+    automatic_release_ = {reason,
+                          0};
     // Close outside the IOKit input callback. Subsequent attempts use the
     // dispatcher watch timer instead of retrying on every rejected input.
     post_native([](run_loop_state& self) {
@@ -323,7 +346,8 @@ private:
     } else if (automatic_release_ && automatic_release_->attempts == maximum_automatic_release_attempts_) {
       stop_watching_dispatcher();
     } else if (automatic_release_ && (dispatcher_watch_timer_ || watch_dispatcher())) {
-      CFRunLoopTimerSetNextFireDate(*dispatcher_watch_timer_, CFAbsoluteTimeGetCurrent() + dispatcher_watch_interval_);
+      CFRunLoopTimerSetNextFireDate(*dispatcher_watch_timer_,
+                                    CFAbsoluteTimeGetCurrent() + dispatcher_watch_interval_);
     }
   }
 
@@ -333,7 +357,8 @@ private:
 
   [[nodiscard]] bool close_connection(stop_reason reason) {
     pause_values_queue();
-    iokit_return result = IOHIDDeviceClose(*device_.get_device(), *native_open_options());
+    iokit_return result = IOHIDDeviceClose(*device_.get_device(),
+                                           *native_open_options());
     if (is_device_gone(result)) {
       handle_removal(false);
       return false;
@@ -345,7 +370,8 @@ private:
         IOHIDQueueStart(*values_queue_);
         drain_values();
       }
-      report_failure({error_source::close_device, result});
+      report_failure({error_source::close_device,
+                      result});
       return false;
     }
 
@@ -358,9 +384,11 @@ private:
     release_values_queue();
     unannounced_open_options_.reset();
     automatic_release_.reset();
-    if (auto closed = std::exchange(connection_, std::nullopt)) {
+    if (auto closed = std::exchange(connection_,
+                                    std::nullopt)) {
       notifications_.seized = false;
-      notifications_.post_notification<&handlers::stopped>(stopped_event{*closed, reason});
+      notifications_.post_notification<&handlers::stopped>(stopped_event{*closed,
+                                                                         reason});
     }
   }
 
@@ -369,7 +397,8 @@ private:
       pause_values_queue();
       // A destructor cannot report an IOKit close failure. Preserve best-effort
       // close semantics, but always finish unregistering callbacks and queues.
-      IOHIDDeviceClose(*device_.get_device(), *options);
+      IOHIDDeviceClose(*device_.get_device(),
+                       *options);
     }
     clear_connection(availability_ == availability::removed ? stop_reason::device_removal : stop_reason::requested);
   }
@@ -409,8 +438,10 @@ private:
   }
 
   [[nodiscard]] static error_event make_input_queue_error() noexcept {
-    error_event error{error_source::create_input_queue, kIOReturnError};
-    if (__builtin_available(macOS 10.15, *)) {
+    error_event error{error_source::create_input_queue,
+                      kIOReturnError};
+    if (__builtin_available(macOS 10.15,
+                                *)) {
       // IOHIDQueueCreate can return nullptr for access denial without exposing
       // an IOReturn. Mapping every nullptr to kIOReturnNoResources would make
       // permission failures look like resource exhaustion.

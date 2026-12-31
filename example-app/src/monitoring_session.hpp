@@ -40,7 +40,9 @@ public:
     auto messages = std::exchange(messages_, {});
     bytes_ = 0;
     if (discarded_) {
-      messages.push_front("Skipped " + std::to_string(std::exchange(discarded_, 0)) + " older log entries.");
+      messages.push_front("Skipped " + std::to_string(std::exchange(discarded_,
+                                                                    0)) +
+                          " older log entries.");
     }
     return messages;
   }
@@ -64,10 +66,12 @@ public:
                      pqrs::not_null_shared_ptr_t<event_log> log,
                      bool values,
                      bool reports)
-      : dispatcher_client(std::move(dispatcher)), log_(std::move(log)) {
+      : dispatcher_client(std::move(dispatcher)),
+        log_(std::move(log)) {
     guard_.initialize([&] {
       if (!enqueue_to_dispatcher([this, values, reports] {
-            start(values, reports);
+            start(values,
+                  reports);
           })) {
         throw std::runtime_error("Dispatcher is unavailable");
       }
@@ -92,19 +96,27 @@ private:
     auto result = manager::make({
         .dispatcher = weak_dispatcher_,
         .matching_dictionaries = {
-            manager::make_matching_dictionary(pqrs::hid::usage_page::generic_desktop, pqrs::hid::usage::generic_desktop::keyboard),
-            manager::make_matching_dictionary(pqrs::hid::usage_page::generic_desktop, pqrs::hid::usage::generic_desktop::mouse),
-            manager::make_matching_dictionary(pqrs::hid::usage_page::generic_desktop, pqrs::hid::usage::generic_desktop::pointer),
+            manager::make_matching_dictionary(pqrs::hid::usage_page::generic_desktop,
+                                              pqrs::hid::usage::generic_desktop::keyboard),
+            manager::make_matching_dictionary(pqrs::hid::usage_page::generic_desktop,
+                                              pqrs::hid::usage::generic_desktop::mouse),
+            manager::make_matching_dictionary(pqrs::hid::usage_page::generic_desktop,
+                                              pqrs::hid::usage::generic_desktop::pointer),
         },
         .handlers = {
-            .device_matched = [this, values, reports](auto id, const auto& device) {
-              if (device) { add_device(id, *device, values, reports); }
+            .device_matched = [this, values, reports](auto id,
+                                                      const auto& device) {
+              if (device) { add_device(id,
+                                       *device,
+                                       values,
+                                       reports); }
             },
             .device_terminated = [this](auto id) {
               log_->append("Device removed: " + device_name(id));
               monitors_.erase(id);
             },
-            .error_occurred = [log = log_](const auto& message, auto code) {
+            .error_occurred = [log = log_](const auto& message,
+                                           auto code) {
               std::ostringstream line;
               line << message << ": " << code;
               log->append(line.str());
@@ -136,7 +148,8 @@ private:
     auto result = monitor::make({
         .dispatcher = weak_dispatcher_,
         .device = device,
-        .options = {.observe_input_values = values, .observe_input_reports = reports},
+        .options = {.observe_input_values = values,
+                    .observe_input_reports = reports},
         .handlers = {
             .started = [log = log_, name](const auto&) {
               log->append("Started: " + name);
@@ -169,7 +182,8 @@ private:
         },
     });
     if (result) {
-      monitors_.insert_or_assign(id, std::move(*result));
+      monitors_.insert_or_assign(id,
+                                 std::move(*result));
     } else {
       log_->append("Monitor creation failed: " + std::string(monitor::make_error_message(result.error())));
     }

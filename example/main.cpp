@@ -44,8 +44,12 @@ int main() {
   // Workers inherit this mask. The main thread receives SIGINT with sigwait.
   sigset_t signals;
   sigemptyset(&signals);
-  sigaddset(&signals, SIGINT);
-  if (const auto error = pthread_sigmask(SIG_BLOCK, &signals, nullptr); error != 0) {
+  sigaddset(&signals,
+            SIGINT);
+  if (const auto error = pthread_sigmask(SIG_BLOCK,
+                                         &signals,
+                                         nullptr);
+      error != 0) {
     std::cerr << "pthread_sigmask failed: " << std::strerror(error) << std::endl;
     return EXIT_FAILURE;
   }
@@ -74,7 +78,8 @@ int main() {
           pqrs::hid::usage::generic_desktop::pointer),
   };
 
-  auto on_device_matched = [dispatcher, &monitors](auto registry_entry_id, const auto& device_ptr) {
+  auto on_device_matched = [dispatcher, &monitors](auto registry_entry_id,
+                                                   const auto& device_ptr) {
     if (!device_ptr) {
       return;
     }
@@ -103,7 +108,8 @@ int main() {
         .options = {
             .observe_input_values = true,
             .observe_input_reports = true,
-            .input_report_filter = [](auto report_id, auto) {
+            .input_report_filter = [](auto report_id,
+                                      auto) {
               return report_id == 1;
             },
         },
@@ -146,7 +152,8 @@ int main() {
                 << monitor::make_error_message(result.error()) << std::endl;
       return;
     }
-    monitors.insert_or_assign(registry_entry_id, std::move(*result));
+    monitors.insert_or_assign(registry_entry_id,
+                              std::move(*result));
   };
 
   pqrs::osx::iokit_hid_manager::handlers callbacks{
@@ -155,7 +162,8 @@ int main() {
         std::cout << "device_terminated registry_entry_id:" << registry_entry_id << std::endl;
         monitors.erase(registry_entry_id);
       },
-      .error_occurred = [](const auto& message, auto iokit_return) {
+      .error_occurred = [](const auto& message,
+                           auto iokit_return) {
         std::cerr << "error_occurred " << message << " " << iokit_return << std::endl;
       },
   };
@@ -179,7 +187,8 @@ int main() {
   // ============================================================
 
   int received_signal = 0;
-  const auto wait_error = sigwait(&signals, &received_signal);
+  const auto wait_error = sigwait(&signals,
+                                  &received_signal);
   if (wait_error != 0) {
     std::cerr << "sigwait failed: " << std::strerror(wait_error) << std::endl;
   }

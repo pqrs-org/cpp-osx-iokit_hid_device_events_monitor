@@ -17,8 +17,12 @@ inline void iokit_hid_device_events_monitor::run_loop_state::schedule_device() {
                                              static_input_report_callback,
                                              this);
     }
-    IOHIDDeviceRegisterRemovalCallback(*device, static_removal_callback, this);
-    IOHIDDeviceScheduleWithRunLoop(*device, run_loop_lease_.thread()->get_run_loop(), kCFRunLoopCommonModes);
+    IOHIDDeviceRegisterRemovalCallback(*device,
+                                       static_removal_callback,
+                                       this);
+    IOHIDDeviceScheduleWithRunLoop(*device,
+                                   run_loop_lease_.thread()->get_run_loop(),
+                                   kCFRunLoopCommonModes);
     scheduled_ = true;
   }
 }
@@ -29,18 +33,33 @@ inline void iokit_hid_device_events_monitor::run_loop_state::unschedule_device()
   }
 
   auto device = device_.get_device();
-  IOHIDDeviceUnscheduleFromRunLoop(*device, run_loop_lease_.thread()->get_run_loop(), kCFRunLoopCommonModes);
+  IOHIDDeviceUnscheduleFromRunLoop(*device,
+                                   run_loop_lease_.thread()->get_run_loop(),
+                                   kCFRunLoopCommonModes);
 
   // IOKit removes callbacks by context. Removing a report callback
   // leaves the native report buffer installed, so also replace it with
   // a zero-length buffer that remains valid if the device is rescheduled.
-  IOHIDDeviceRegisterRemovalCallback(*device, nullptr, this);
+  IOHIDDeviceRegisterRemovalCallback(*device,
+                                     nullptr,
+                                     this);
   if (!report_buffer_.empty()) {
     static uint8_t unused_buffer;
-    IOHIDDeviceRegisterInputReportCallback(*device, report_buffer_.data(),
-                                           static_cast<CFIndex>(report_buffer_.size()), nullptr, this);
-    IOHIDDeviceRegisterInputReportCallback(*device, &unused_buffer, 0, ignore_input_report, this);
-    IOHIDDeviceRegisterInputReportCallback(*device, &unused_buffer, 0, nullptr, this);
+    IOHIDDeviceRegisterInputReportCallback(*device,
+                                           report_buffer_.data(),
+                                           static_cast<CFIndex>(report_buffer_.size()),
+                                           nullptr,
+                                           this);
+    IOHIDDeviceRegisterInputReportCallback(*device,
+                                           &unused_buffer,
+                                           0,
+                                           ignore_input_report,
+                                           this);
+    IOHIDDeviceRegisterInputReportCallback(*device,
+                                           &unused_buffer,
+                                           0,
+                                           nullptr,
+                                           this);
   }
   scheduled_ = false;
 }
@@ -51,10 +70,15 @@ inline bool iokit_hid_device_events_monitor::run_loop_state::make_values_queue()
     return false;
   }
   for (const auto& element : device_.make_elements()) {
-    IOHIDQueueAddElement(*values_queue_, *element);
+    IOHIDQueueAddElement(*values_queue_,
+                         *element);
   }
-  IOHIDQueueRegisterValueAvailableCallback(*values_queue_, static_values_callback, this);
-  IOHIDQueueScheduleWithRunLoop(*values_queue_, run_loop_lease_.thread()->get_run_loop(), kCFRunLoopCommonModes);
+  IOHIDQueueRegisterValueAvailableCallback(*values_queue_,
+                                           static_values_callback,
+                                           this);
+  IOHIDQueueScheduleWithRunLoop(*values_queue_,
+                                run_loop_lease_.thread()->get_run_loop(),
+                                kCFRunLoopCommonModes);
   IOHIDQueueStart(*values_queue_);
   return true;
 }
@@ -67,7 +91,9 @@ inline void iokit_hid_device_events_monitor::run_loop_state::pause_values_queue(
 
 inline void iokit_hid_device_events_monitor::run_loop_state::release_values_queue() {
   if (values_queue_) {
-    IOHIDQueueUnscheduleFromRunLoop(*values_queue_, run_loop_lease_.thread()->get_run_loop(), kCFRunLoopCommonModes);
+    IOHIDQueueUnscheduleFromRunLoop(*values_queue_,
+                                    run_loop_lease_.thread()->get_run_loop(),
+                                    kCFRunLoopCommonModes);
     values_queue_ = nullptr;
   }
   drain_scheduled_ = false;
@@ -81,7 +107,8 @@ inline void iokit_hid_device_events_monitor::run_loop_state::drain_values() {
   auto values = std::make_shared<std::vector<cf::cf_ptr<IOHIDValueRef>>>();
   size_t input_bytes = 0;
   while (values->size() < values_queue_capacity_) {
-    auto value = cf::adopt_cf_ptr(IOHIDQueueCopyNextValueWithTimeout(*values_queue_, 0.0));
+    auto value = cf::adopt_cf_ptr(IOHIDQueueCopyNextValueWithTimeout(*values_queue_,
+                                                                     0.0));
     if (!value) {
       break;
     }
@@ -100,7 +127,8 @@ inline void iokit_hid_device_events_monitor::run_loop_state::drain_values() {
     if (!can_queue_input(input_bytes)) {
       return;
     }
-    post_input([event = input_values{std::move(values), *connection_}](delivery& output) {
+    post_input([event = input_values{std::move(values),
+                                     *connection_}](delivery& output) {
       output.deliver<&handlers::input_values_arrived>(event);
     },
                input_bytes);
@@ -117,7 +145,8 @@ inline void iokit_hid_device_events_monitor::run_loop_state::drain_values() {
 }
 
 inline void iokit_hid_device_events_monitor::run_loop_state::note_input_overrun() {
-  publish_error({error_source::input_overrun, kIOReturnOverrun});
+  publish_error({error_source::input_overrun,
+                 kIOReturnOverrun});
   schedule_automatic_release(stop_reason::input_overrun);
 }
 
@@ -178,10 +207,12 @@ inline void iokit_hid_device_events_monitor::run_loop_state::static_input_report
     return;
   }
   if (result != kIOReturnSuccess) {
-    self->post_report_error({error_source::input_report_callback, result});
+    self->post_report_error({error_source::input_report_callback,
+                             result});
   } else if (type == kIOHIDReportTypeInput && report && length >= 0 &&
              static_cast<size_t>(length) <= self->report_buffer_.size()) {
-    self->handle_report(report_id, {report, static_cast<size_t>(length)});
+    self->handle_report(report_id, {report,
+                                    static_cast<size_t>(length)});
   }
 }
 
@@ -189,11 +220,13 @@ inline void iokit_hid_device_events_monitor::run_loop_state::handle_report(uint3
   auto time_stamp = chrono::mach_absolute_time_point();
   if (parameters_.input_report_filter) {
     try {
-      if (!parameters_.input_report_filter(id, report)) {
+      if (!parameters_.input_report_filter(id,
+                                           report)) {
         return;
       }
     } catch (...) {
-      post_report_error({error_source::input_report_filter, kIOReturnError});
+      post_report_error({error_source::input_report_filter,
+                         kIOReturnError});
       return;
     }
   }
@@ -201,8 +234,12 @@ inline void iokit_hid_device_events_monitor::run_loop_state::handle_report(uint3
   if (!can_queue_input(report.size())) {
     return;
   }
-  auto bytes = std::make_shared<const std::vector<uint8_t>>(report.begin(), report.end());
-  post_input([event = input_report{id, std::move(bytes), time_stamp, *connection_}](delivery& output) {
+  auto bytes = std::make_shared<const std::vector<uint8_t>>(report.begin(),
+                                                            report.end());
+  post_input([event = input_report{id,
+                                   std::move(bytes),
+                                   time_stamp,
+                                   *connection_}](delivery& output) {
     output.deliver<&handlers::input_report_arrived>(event);
   },
              report.size());

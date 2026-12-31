@@ -139,7 +139,9 @@ public:
     // These callbacks run synchronously on the device run loop. They must
     // return without destroying a monitor, running a nested run loop, or
     // waiting for dispatcher work.
-    std::function<bool(uint32_t, std::span<const uint8_t>)> input_report_filter;
+    std::function<bool(uint32_t,
+                       std::span<const uint8_t>)>
+        input_report_filter;
     // Reset filter state after each native open. Throwing fails the start
     // before the connection is published.
     std::function<void()> input_report_filter_started;

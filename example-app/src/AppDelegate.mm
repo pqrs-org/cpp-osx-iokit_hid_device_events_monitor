@@ -54,30 +54,33 @@
   // Validate app startup and orderly runtime shutdown without reading devices
   // or requesting privacy permission. Used by the example's smoke check.
   if ([NSProcessInfo.processInfo.arguments containsObject:@"--smoke-test"]) {
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-      AppDelegate* delegate = weakSelf;
-      [delegate applyPermissionGranted:NO];
-      if (!delegate.window.visible || !delegate.monitoringView.hidden ||
-          delegate.requestAccessButton.hidden || delegate.privacySettingsButton.hidden ||
-          (delegate.window.styleMask & NSWindowStyleMaskResizable) ||
-          NSHeight(delegate.window.contentView.bounds) != 110) {
-        std::abort();
-      }
-      [delegate applyPermissionGranted:YES];
-      if (delegate.monitoringView.hidden || !delegate.requestAccessButton.hidden || !delegate.privacySettingsButton.hidden ||
-          !(delegate.window.styleMask & NSWindowStyleMaskResizable) ||
-          NSHeight(delegate.window.contentView.bounds) < 400 ||
-          ![delegate.startButton.title isEqualToString:@"Start"]) {
-        std::abort();
-      }
-      [delegate applyPermissionGranted:NO];
-      if (!delegate.monitoringView.hidden || delegate.requestAccessButton.hidden || delegate.privacySettingsButton.hidden ||
-          NSHeight(delegate.window.contentView.bounds) != 110) {
-        std::abort();
-      }
-      [delegate refreshPermission];
-      [NSApp terminate:nil];
-    });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                                 NSEC_PER_SEC),
+                   dispatch_get_main_queue(),
+                   ^{
+                     AppDelegate* delegate = weakSelf;
+                     [delegate applyPermissionGranted:NO];
+                     if (!delegate.window.visible || !delegate.monitoringView.hidden ||
+                         delegate.requestAccessButton.hidden || delegate.privacySettingsButton.hidden ||
+                         (delegate.window.styleMask & NSWindowStyleMaskResizable) ||
+                         NSHeight(delegate.window.contentView.bounds) != 110) {
+                       std::abort();
+                     }
+                     [delegate applyPermissionGranted:YES];
+                     if (delegate.monitoringView.hidden || !delegate.requestAccessButton.hidden || !delegate.privacySettingsButton.hidden ||
+                         !(delegate.window.styleMask & NSWindowStyleMaskResizable) ||
+                         NSHeight(delegate.window.contentView.bounds) < 400 ||
+                         ![delegate.startButton.title isEqualToString:@"Start"]) {
+                       std::abort();
+                     }
+                     [delegate applyPermissionGranted:NO];
+                     if (!delegate.monitoringView.hidden || delegate.requestAccessButton.hidden || delegate.privacySettingsButton.hidden ||
+                         NSHeight(delegate.window.contentView.bounds) != 110) {
+                       std::abort();
+                     }
+                     [delegate refreshPermission];
+                     [NSApp terminate:nil];
+                   });
   }
 }
 
@@ -102,7 +105,10 @@
     }
     try {
       session_ = std::make_unique<hid_monitor_example::monitoring_session>(
-          pqrs::dispatcher::extra::get_shared_dispatcher(), log_, values, reports);
+          pqrs::dispatcher::extra::get_shared_dispatcher(),
+          log_,
+          values,
+          reports);
       self.startButton.title = @"Stop";
       self.statusLabel.stringValue = @"Monitoring — see device status in the log";
       self.valuesCheckbox.enabled = NO;
@@ -168,20 +174,26 @@
   self.requestAccessButton.hidden = granted;
   self.privacySettingsButton.hidden = granted;
 
-  const NSPoint topLeft = NSMakePoint(NSMinX(self.window.frame), NSMaxY(self.window.frame));
+  const NSPoint topLeft = NSMakePoint(NSMinX(self.window.frame),
+                                      NSMaxY(self.window.frame));
   if (!granted) {
     expandedWindowFrame_ = self.window.frame;
     // Keep hidden content at its full size so autoresizing cannot collapse
     // its children while the permission-only window is compact.
     self.monitoringView.autoresizingMask = NSViewNotSizable;
-    self.window.minSize = NSMakeSize(1, 1);
+    self.window.minSize = NSMakeSize(1,
+                                     1);
     self.window.styleMask &= ~NSWindowStyleMaskResizable;
-    [self.window setContentSize:NSMakeSize(660, 110)];
+    [self.window setContentSize:NSMakeSize(660,
+                                           110)];
   } else {
     self.window.styleMask |= NSWindowStyleMaskResizable;
-    self.window.minSize = NSMakeSize(860, 400);
-    [self.window setFrame:NSMakeRect(NSMinX(self.window.frame), NSMinY(self.window.frame),
-                                     NSWidth(expandedWindowFrame_), NSHeight(expandedWindowFrame_))
+    self.window.minSize = NSMakeSize(860,
+                                     400);
+    [self.window setFrame:NSMakeRect(NSMinX(self.window.frame),
+                                     NSMinY(self.window.frame),
+                                     NSWidth(expandedWindowFrame_),
+                                     NSHeight(expandedWindowFrame_))
                   display:YES];
   }
   [self.window setFrameTopLeftPoint:topLeft];
@@ -189,12 +201,27 @@
 
   const NSRect bounds = self.window.contentView.bounds;
   const CGFloat permissionHeight = granted ? 44 : NSHeight(bounds);
-  self.permissionView.frame = NSMakeRect(0, NSHeight(bounds) - permissionHeight, NSWidth(bounds), permissionHeight);
-  self.permissionLabel.frame = NSMakeRect(20, permissionHeight - (granted ? 32 : 54), NSWidth(bounds) - 40, granted ? 20 : 38);
-  self.requestAccessButton.frame = NSMakeRect(16, 10, 220, 28);
-  self.privacySettingsButton.frame = NSMakeRect(240, 10, 190, 28);
+  self.permissionView.frame = NSMakeRect(0,
+                                         NSHeight(bounds) - permissionHeight,
+                                         NSWidth(bounds),
+                                         permissionHeight);
+  self.permissionLabel.frame = NSMakeRect(20,
+                                          permissionHeight - (granted ? 32 : 54),
+                                          NSWidth(bounds) - 40,
+                                          granted ? 20 : 38);
+  self.requestAccessButton.frame = NSMakeRect(16,
+                                              10,
+                                              220,
+                                              28);
+  self.privacySettingsButton.frame = NSMakeRect(240,
+                                                10,
+                                                190,
+                                                28);
   if (granted) {
-    self.monitoringView.frame = NSMakeRect(0, 0, NSWidth(bounds), NSHeight(bounds) - permissionHeight);
+    self.monitoringView.frame = NSMakeRect(0,
+                                           0,
+                                           NSWidth(bounds),
+                                           NSHeight(bounds) - permissionHeight);
     self.monitoringView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   }
 }
@@ -212,11 +239,16 @@
     // Keep the on-screen history bounded as well as the cross-thread buffer.
     if (self.logView.string.length > 120000) {
       NSUInteger cutoff = self.logView.string.length - 100000;
-      NSRange newline = [self.logView.string rangeOfString:@"\n" options:0 range:NSMakeRange(cutoff, self.logView.string.length - cutoff)];
+      NSRange newline = [self.logView.string rangeOfString:@"\n"
+                                                   options:0
+                                                     range:NSMakeRange(cutoff,
+                                                                       self.logView.string.length - cutoff)];
       NSUInteger length = newline.location == NSNotFound ? cutoff : NSMaxRange(newline);
-      [self.logView.textStorage deleteCharactersInRange:NSMakeRange(0, length)];
+      [self.logView.textStorage deleteCharactersInRange:NSMakeRange(0,
+                                                                    length)];
     }
-    if (atBottom) { [self.logView scrollRangeToVisible:NSMakeRange(self.logView.string.length, 0)]; }
+    if (atBottom) { [self.logView scrollRangeToVisible:NSMakeRange(self.logView.string.length,
+                                                                   0)]; }
   }
 }
 
@@ -244,60 +276,97 @@
 }
 
 - (void)buildWindow {
-  self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 960, 600)
+  self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,
+                                                                 0,
+                                                                 960,
+                                                                 600)
                                             styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
                                               backing:NSBackingStoreBuffered
                                                 defer:NO];
   self.window.title = @"HID Device Events Monitor Example";
-  self.window.minSize = NSMakeSize(860, 400);
+  self.window.minSize = NSMakeSize(860,
+                                   400);
   [self.window center];
   NSView* content = self.window.contentView;
   expandedWindowFrame_ = self.window.frame;
-  self.permissionView = [[NSView alloc] initWithFrame:NSMakeRect(0, 514, 960, 86)];
+  self.permissionView = [[NSView alloc] initWithFrame:NSMakeRect(0,
+                                                                 514,
+                                                                 960,
+                                                                 86)];
   self.permissionView.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
   [content addSubview:self.permissionView];
-  self.monitoringView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 960, 514)];
+  self.monitoringView = [[NSView alloc] initWithFrame:NSMakeRect(0,
+                                                                 0,
+                                                                 960,
+                                                                 514)];
   self.monitoringView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   [content addSubview:self.monitoringView];
 
   self.permissionLabel = [NSTextField labelWithString:@""];
-  self.permissionLabel.frame = NSMakeRect(20, 48, 920, 20);
+  self.permissionLabel.frame = NSMakeRect(20,
+                                          48,
+                                          920,
+                                          20);
   self.permissionLabel.usesSingleLineMode = NO;
   self.permissionLabel.lineBreakMode = NSLineBreakByWordWrapping;
   self.permissionLabel.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
   [self.permissionView addSubview:self.permissionLabel];
 
   self.requestAccessButton = [NSButton buttonWithTitle:@"Request Input Monitoring" target:self action:@selector(requestAccess:)];
-  self.requestAccessButton.frame = NSMakeRect(16, 10, 220, 28);
+  self.requestAccessButton.frame = NSMakeRect(16,
+                                              10,
+                                              220,
+                                              28);
   [self.permissionView addSubview:self.requestAccessButton];
   self.privacySettingsButton = [NSButton buttonWithTitle:@"Open Privacy Settings" target:self action:@selector(openPrivacySettings:)];
-  self.privacySettingsButton.frame = NSMakeRect(240, 10, 190, 28);
+  self.privacySettingsButton.frame = NSMakeRect(240,
+                                                10,
+                                                190,
+                                                28);
   [self.permissionView addSubview:self.privacySettingsButton];
 
   self.valuesCheckbox = [NSButton checkboxWithTitle:@"Input values" target:nil action:nil];
-  self.valuesCheckbox.frame = NSMakeRect(20, 486, 140, 24);
+  self.valuesCheckbox.frame = NSMakeRect(20,
+                                         486,
+                                         140,
+                                         24);
   self.valuesCheckbox.state = NSControlStateValueOn;
   self.valuesCheckbox.autoresizingMask = NSViewMinYMargin;
   [self.monitoringView addSubview:self.valuesCheckbox];
   self.reportsCheckbox = [NSButton checkboxWithTitle:@"Input reports (all report IDs)" target:nil action:nil];
-  self.reportsCheckbox.frame = NSMakeRect(170, 486, 240, 24);
+  self.reportsCheckbox.frame = NSMakeRect(170,
+                                          486,
+                                          240,
+                                          24);
   self.reportsCheckbox.autoresizingMask = NSViewMinYMargin;
   [self.monitoringView addSubview:self.reportsCheckbox];
 
   self.startButton = [NSButton buttonWithTitle:@"Start" target:self action:@selector(toggleMonitoring:)];
-  self.startButton.frame = NSMakeRect(20, 446, 90, 28);
+  self.startButton.frame = NSMakeRect(20,
+                                      446,
+                                      90,
+                                      28);
   self.startButton.autoresizingMask = NSViewMinYMargin;
   [self.monitoringView addSubview:self.startButton];
   NSButton* clear = [NSButton buttonWithTitle:@"Clear Log" target:self action:@selector(clearLog:)];
-  clear.frame = NSMakeRect(116, 446, 100, 28);
+  clear.frame = NSMakeRect(116,
+                           446,
+                           100,
+                           28);
   clear.autoresizingMask = NSViewMinYMargin;
   [self.monitoringView addSubview:clear];
   self.statusLabel = [NSTextField labelWithString:@"Stopped — Start to observe keyboards, mice and pointers."];
-  self.statusLabel.frame = NSMakeRect(230, 450, 710, 20);
+  self.statusLabel.frame = NSMakeRect(230,
+                                      450,
+                                      710,
+                                      20);
   self.statusLabel.autoresizingMask = NSViewWidthSizable | NSViewMinYMargin;
   [self.monitoringView addSubview:self.statusLabel];
 
-  NSScrollView* scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(20, 20, 920, 414)];
+  NSScrollView* scroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(20,
+                                                                        20,
+                                                                        920,
+                                                                        414)];
   scroll.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   scroll.hasVerticalScroller = YES;
   scroll.hasHorizontalScroller = YES;
@@ -307,7 +376,8 @@
   self.logView.verticallyResizable = YES;
   self.logView.horizontallyResizable = YES;
   self.logView.textContainer.widthTracksTextView = NO;
-  self.logView.textContainer.containerSize = NSMakeSize(CGFLOAT_MAX, CGFLOAT_MAX);
+  self.logView.textContainer.containerSize = NSMakeSize(CGFLOAT_MAX,
+                                                        CGFLOAT_MAX);
   scroll.documentView = self.logView;
   [self.monitoringView addSubview:scroll];
   [self.window makeKeyAndOrderFront:nil];

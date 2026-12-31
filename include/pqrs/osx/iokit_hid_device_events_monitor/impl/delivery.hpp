@@ -66,7 +66,9 @@ struct iokit_hid_device_events_monitor::delivery final : dispatcher::dispatcher_
 private:
   struct notification_scope final {
     explicit notification_scope(delivery& owner) noexcept
-        : owner_(&owner), previous_(std::exchange(current_, this)) {}
+        : owner_(&owner),
+          previous_(std::exchange(current_,
+                                  this)) {}
 
     ~notification_scope() {
       current_ = previous_;

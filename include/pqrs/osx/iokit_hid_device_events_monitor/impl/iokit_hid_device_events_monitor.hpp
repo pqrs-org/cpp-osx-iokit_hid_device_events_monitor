@@ -31,13 +31,18 @@ inline std::expected<std::unique_ptr<iokit_hid_device_events_monitor>, iokit_hid
   if (!lease) {
     return std::unexpected(make_error::shared_run_loop_unavailable);
   }
-  auto delivery = std::make_unique<iokit_hid_device_events_monitor::delivery>(dispatcher, std::move(parameters.handlers));
+  auto delivery = std::make_unique<iokit_hid_device_events_monitor::delivery>(dispatcher,
+                                                                              std::move(parameters.handlers));
   if (!delivery->attached()) {
     return std::unexpected(make_error::dispatcher_unavailable);
   }
-  auto state = std::make_unique<run_loop_state>(std::move(lease), parameters.device, std::move(parameters.options), *delivery);
+  auto state = std::make_unique<run_loop_state>(std::move(lease),
+                                                parameters.device,
+                                                std::move(parameters.options),
+                                                *delivery);
   auto monitor = std::unique_ptr<iokit_hid_device_events_monitor>(
-      new iokit_hid_device_events_monitor(std::move(delivery), std::move(state)));
+      new iokit_hid_device_events_monitor(std::move(delivery),
+                                          std::move(state)));
   monitor->run_loop_state_->register_device();
   return monitor;
 }
