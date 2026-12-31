@@ -89,7 +89,9 @@ private:
       return;
     }
     auto self = this;
-    run_loop_lease_.thread()->enqueue(^{ function(*self); });
+    run_loop_lease_.thread()->enqueue(^{
+      function(*self);
+    });
   }
 
   void schedule_device();

@@ -56,7 +56,9 @@ struct iokit_hid_device_events_monitor::delivery final : dispatcher::dispatcher_
   void deliver(const Args&... args) {
     if (active) {
       notification_scope scope(*this);
-      if (const auto& handler = callbacks_.*Member) { handler(args...); }
+      if (const auto& handler = callbacks_.*Member) {
+        handler(args...);
+      }
     }
   }
 

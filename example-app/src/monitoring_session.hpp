@@ -106,10 +106,12 @@ private:
         .handlers = {
             .device_matched = [this, values, reports](auto id,
                                                       const auto& device) {
-              if (device) { add_device(id,
-                                       *device,
-                                       values,
-                                       reports); }
+              if (device) {
+                add_device(id,
+                           *device,
+                           values,
+                           reports);
+              }
             },
             .device_terminated = [this](auto id) {
               log_->append("Device removed: " + device_name(id));

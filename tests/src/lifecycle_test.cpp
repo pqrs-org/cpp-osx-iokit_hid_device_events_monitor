@@ -303,7 +303,9 @@ public:
 
   void sync_run_loop() const {
     auto done = std::make_shared<std::promise<void>>();
-    run_loop->enqueue(^{ done->set_value(); });
+    run_loop->enqueue(^{
+      done->set_value();
+    });
     wait(done->get_future());
   }
 
@@ -316,7 +318,9 @@ public:
                                                    0,
                                                    0,
                                                    0,
-                                                   ^(CFRunLoopTimerRef) { done->set_value(); });
+                                                   ^(CFRunLoopTimerRef) {
+                                                     done->set_value();
+                                                   });
       CFRunLoopAddTimer(CFRunLoopGetCurrent(),
                         timer,
                         kCFRunLoopCommonModes);
@@ -382,7 +386,10 @@ int main(int argc, char** argv) {
       f.sync_run_loop();
       auto pointer = m.release();
       auto completion = &done;
-      f.run_loop->enqueue(^{ delete pointer; completion->set_value(); });
+      f.run_loop->enqueue(^{
+        delete pointer;
+        completion->set_value();
+      });
     } else {
       f.dispatcher_probe_sync([&](auto& probe) {
         auto created = std::make_shared<std::promise<void>>();
@@ -406,7 +413,9 @@ int main(int argc, char** argv) {
       });
       if (std::string_view(argv[1]) != "--initial-destruction") {
         f.sync_run_loop();
-        f.run_loop->enqueue(^{ backend->report(1); });
+        f.run_loop->enqueue(^{
+          backend->report(1);
+        });
       }
     }
     // A hang must fail the subprocess test rather than look like the expected abort.
@@ -604,7 +613,10 @@ int main(int argc, char** argv) {
     auto entered = std::make_shared<std::promise<void>>();
     auto release = std::make_shared<std::promise<void>>();
     auto released = release->get_future().share();
-    f.run_loop->enqueue(^{ entered->set_value(); released.wait(); });
+    f.run_loop->enqueue(^{
+      entered->set_value();
+      released.wait();
+    });
     wait(entered->get_future());
     auto m = f.make_monitor();
     auto deleting = std::async(std::launch::async, [&] {
@@ -632,7 +644,9 @@ int main(int argc, char** argv) {
     auto done = std::make_shared<std::promise<void>>();
     f.dispatcher_probe_sync([&](auto& probe) {
       probe.enqueue_to_dispatcher([&f, &m, done] {
-        f.run_loop->enqueue(^{ backend->report(1); });
+        f.run_loop->enqueue(^{
+          backend->report(1);
+        });
         f.sync_run_loop();
         m.reset();
         done->set_value();
@@ -657,7 +671,9 @@ int main(int argc, char** argv) {
                                return true;
                              }});
     f.sync_run_loop();
-    f.run_loop->enqueue(^{ backend->report(1); });
+    f.run_loop->enqueue(^{
+      backend->report(1);
+    });
     wait(entered->get_future());
     auto deleting = std::async(std::launch::async, [&] {
       m.reset();
@@ -870,7 +886,10 @@ int main(int argc, char** argv) {
                                    ++removed;
                                  }});
     f.sync_run_loop();
-    f.run_loop->enqueue(^{ backend->remove(); backend->remove(); });
+    f.run_loop->enqueue(^{
+      backend->remove();
+      backend->remove();
+    });
     expect(stopped.get().reason == monitor::stop_reason::device_removal);
     f.sync_dispatcher();
     m.reset();
@@ -894,7 +913,10 @@ int main(int argc, char** argv) {
                             {.input_report_arrived = report.callback(),
                              .error_occurred = error.callback()});
     f.sync_run_loop();
-    f.run_loop->enqueue(^{ backend->report(1); backend->report(2); });
+    f.run_loop->enqueue(^{
+      backend->report(1);
+      backend->report(2);
+    });
     auto input = report.get();
     expect(error.get().source == monitor::error_source::input_report_filter);
     m.reset();
@@ -988,8 +1010,11 @@ int main(int argc, char** argv) {
         released.wait();
       });
       wait(entered->get_future());
-      f.run_loop->enqueue(^{ for (int i = 0; i < 70; ++i){ backend->report(1);
-} });
+      f.run_loop->enqueue(^{
+        for (int i = 0; i < 70; ++i) {
+          backend->report(1);
+        }
+      });
       f.sync_run_loop();
       release->set_value();
     });

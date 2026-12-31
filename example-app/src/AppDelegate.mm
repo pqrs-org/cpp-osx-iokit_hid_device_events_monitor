@@ -247,8 +247,10 @@
       [self.logView.textStorage deleteCharactersInRange:NSMakeRange(0,
                                                                     length)];
     }
-    if (atBottom) { [self.logView scrollRangeToVisible:NSMakeRange(self.logView.string.length,
-                                                                   0)]; }
+    if (atBottom) {
+      [self.logView scrollRangeToVisible:NSMakeRange(self.logView.string.length,
+                                                     0)];
+    }
   }
 }
 
